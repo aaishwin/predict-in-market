@@ -1,0 +1,51 @@
+# import-linter reads a file named `.importlinter` as INI (only pyproject.toml is
+# parsed as TOML), so the contracts are INI sections here.
+#
+# Limit: the analysis is static. `importlib.import_module("pme.venues.kalshi")` and
+# `__import__(...)` inside `pme.pricing` pass every contract below, so a dynamic
+# import still needs a reviewer.
+#
+# Order is highest to lowest: a line may import every line below it and nothing
+# above it. `|` marks independent siblings that may not import each other.
+[importlinter]
+root_package = pme
+
+[importlinter:contract:layers]
+name = pme import layers
+type = layers
+layers =
+    pme.api | pme.orchestration
+    pme.backtest | pme.opportunity
+    pme.matcher | pme.pricing
+    pme.identity | pme.book | pme.bronze
+    pme.venues.kalshi | pme.venues.polymarket | pme.store
+    pme.contracts | pme.platform
+
+[importlinter:contract:api-no-pricing]
+name = api must not import pricing
+type = forbidden
+source_modules =
+    pme.api
+forbidden_modules =
+    pme.pricing
+# Required, or api -> store -> pricing trips a rule nobody violated directly.
+allow_indirect_imports = true
+
+[importlinter:contract:pricing-imports-contracts-only]
+name = pricing imports contracts only
+type = forbidden
+source_modules =
+    pme.pricing
+forbidden_modules =
+    pme.platform
+    pme.venues
+    pme.bronze
+    pme.identity
+    pme.book
+    pme.store
+    pme.matcher
+    pme.opportunity
+    pme.backtest
+    pme.api
+    pme.orchestration
+allow_indirect_imports = true

@@ -1,0 +1,127 @@
+# Prometheus v3 rule file. Loaded through rule_files in deploy/prometheus.yml;
+# checked by `promtool check rules` in the CI `infra` job.
+#
+# Seven rules: the five SLOs at anchor lines 453-459, plus the two gap alerts at
+# anchor line 430. Every metric name here appears in anchor lines 414-428. A
+# rule reading a name outside that set would invent a metric nobody emits.
+
+groups:
+  - name: pme-slo
+    rules:
+      # SLO capture continuity: p99 inter-frame gap <= 2 s (anchor line 454).
+      # ws_interframe_gap_ms is a histogram in milliseconds, so 2 s is 2000.
+      - alert: CaptureContinuitySLOBreach
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (rate(ws_interframe_gap_ms_bucket[5m]))
+          ) > 2000
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Capture continuity SLO breach: p99 inter-frame gap > 2 s"
+          description: >-
+            SLO capture continuity requires p99 ws_interframe_gap_ms <= 2000 ms.
+            Current p99 is {{ $value }} ms. Frames are being missed at the edge,
+            so the gaps are unrecoverable afterwards.
+
+      # SLO bronze write success: >= 99.99% of frames persisted (line 455).
+      # Counts the failures, not the successes: a numerator of `{outcome="ok"}`
+      # is empty when every write fails, and an empty vector divided by anything
+      # is empty, so the alert would stay silent in the one case it exists for.
+      # `ok` is the success value fixed by src/pme/platform/metrics.py.
+      - alert: BronzeWriteSuccessSLOBreach
+        expr: |
+          sum(rate(bronze_writes_total{outcome!="ok"}[10m]))
+          /
+          sum(rate(bronze_writes_total[10m])) > 0.0001
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bronze write success SLO breach: ratio below 0.9999"
+          description: >-
+            SLO bronze write success requires >= 99.99% of frames persisted to
+            bronze. Current ratio is {{ $value }}. Captured frames are the one
+            irreplaceable artifact, so a sustained miss is data loss.
+
+      # SLO ladder freshness: p95 age <= max(5 s, 3 x conflation) (line 456).
+      # That bound is D-07's gate. The floor is 5 s and is what this rule
+      # compares against; raise the threshold to
+      # 3 * CONFLATION_INTERVAL_MS_KALSHI whenever that setting exceeds 1666 ms,
+      # or the rule fires on a system that is behaving exactly as configured.
+      - alert: LadderFreshnessSLOBreach
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(book_age_ms_bucket[10m]))
+          ) > 5000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ladder freshness SLO breach: p95 book age over the gate"
+          description: >-
+            SLO ladder freshness requires p95 book_age_ms <= max(5000 ms,
+            3 x conflation interval). Current p95 is {{ $value }} ms. A ladder
+            built on stale books is a wrong number, not a slow one.
+
+      # SLO API latency: p95 <= 200 ms at 5 rps (anchor line 457).
+      - alert: ApiLatencySLOBreach
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(http_request_duration_ms_bucket[10m]))
+          ) > 200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API latency SLO breach: p95 above 200 ms"
+          description: >-
+            SLO API latency requires p95 http_request_duration_ms <= 200 ms at
+            5 rps. Current p95 is {{ $value }} ms.
+
+      # SLO replay determinism: byte-identical on 3 frame sets (line 458).
+      # Any mismatch, not a rate: this is a CI gate and a correctness gate.
+      - alert: ReplayDeterminismSLOBreach
+        expr: sum(rate(replay_hash_total{result!="match"}[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Replay determinism SLO breach: replay hash mismatch"
+          description: >-
+            SLO replay determinism requires byte-identical output on three frame
+            sets. A mismatch means the same input produced a different result,
+            so nothing computed from it can be trusted.
+
+  - name: pme-gaps
+    rules:
+      # Sequence gap at a venue connection (anchor line 430). Any increase in
+      # 5 minutes means the frame stream has a hole right now.
+      - alert: SeqGapDetected
+        expr: increase(seq_gap_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sequence gap: seq_gap_total increased in the last 5 minutes"
+          description: >-
+            seq_gap_total rose by {{ $value }} in 5 minutes, so a venue frame
+            sequence number was skipped. The affected book is NOT_COMPUTED until
+            the next 60 s keyframe repairs it.
+
+      # Dead-letter queue not draining (anchor line 430).
+      - alert: DlqNotDraining
+        expr: dlq_depth > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "DLQ depth above zero for an hour"
+          description: >-
+            dlq_depth has been {{ $value }} for an hour. Messages are failing to
+            process and nothing is draining them; they are not being retried to
+            success by anything else.

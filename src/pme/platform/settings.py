@@ -1,0 +1,63 @@
+"""Typed configuration, instantiated at import so an unset fail-closed key kills
+the process instead of producing a wrong number (anchor line 535).
+
+Fail-closed fields carry no default: `CONFLATION_INTERVAL_MS_KALSHI`,
+`LADDER_CLIP_MICROS`, `LADDER_CLIP_BASIS`, `FILL_RISK_MICROS`,
+`OPPORTUNITY_DECAY_FLOOR_MICROS`. `CONFLATION_INTERVAL_MS_POLYMARKET` is fixed at 0
+by anchor line 530, so its default is declared rather than required.
+"""
+
+
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+QtyBasis = Literal["contract", "share", "notional"]
+
+
+class Settings(BaseSettings):
+    # hide_input_in_errors keeps a rejected secret out of the ValidationError text.
+    model_config = SettingsConfigDict(env_file=".env", extra="forbid", hide_input_in_errors=True)
+
+    postgres_dsn: str = "postgresql://postgres:postgres@localhost:5432/pme"
+    redis_url: str = "redis://localhost:6379/0"
+    s3_endpoint_url: str = "http://localhost:8333"
+    s3_bucket: str = "pme-bronze"
+    s3_prefix: str = "bronze"
+
+    kalshi_key_id: str = ""
+    # A path only: the key material is read at use and never stored here, so it
+    # cannot reach a log through repr or model_dump.
+    kalshi_private_key_path: Path = Path("secrets/kalshi.pem")
+    kalshi_tier_rps: int = Field(default=10, ge=1)
+
+    pm_gamma_url: str = "https://gamma-api.polymarket.com"
+    pm_clob_url: str = "https://clob.polymarket.com"
+    pm_data_url: str = "https://data-api.polymarket.com"
+
+    conflation_interval_ms_kalshi: int = Field(ge=0)
+    conflation_interval_ms_polymarket: int = Field(default=0, ge=0)
+
+    ladder_clip_micros: int = Field(gt=0)
+    ladder_clip_basis: QtyBasis
+    # A zero here is the value anchor line 535 names as wrong: it inflates L4 and
+    # leaves dead edges qualified, so it is rejected rather than accepted as "set".
+    opportunity_decay_floor_micros: int = Field(gt=0)
+    fill_risk_micros: int = Field(gt=0)
+
+    retention_days_book_index: int = Field(default=7, ge=1)
+    retention_days_trade: int = Field(default=30, ge=1)
+    retention_days_edge_ladder: int = Field(default=30, ge=1)
+
+    # The only barrier on the read routes (anchor line 438), so it fails closed on
+    # absence, on an empty value and on a token short enough to guess.
+    api_static_token: SecretStr = Field(min_length=16)
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    spill_buffer_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
+
+
+# Fail-closed by design: the required fields come from the environment, not arguments.
+settings = Settings()  # type: ignore[call-arg]

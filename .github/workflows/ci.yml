@@ -1,0 +1,132 @@
+# yamllint disable rule:line-length
+# Four checks on the Python package, one on the stack. Actions are pinned by
+# commit SHA with the tag in a trailing comment; images are pinned by digest.
+# Pin lines and digests are longer than 80 columns by nature, hence the
+# directive above.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+      - run: uv python install
+      - run: uv sync --frozen
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+
+  types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+      - run: uv python install
+      - run: uv sync --frozen
+      - run: uv run mypy src
+
+  imports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+      - run: uv python install
+      - run: uv sync --frozen
+      - run: uv run lint-imports
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pme
+        ports:
+          - 5432:5432
+        # The health options are what make the job wait for the server
+        # instead of racing it.
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pme"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:8.12.0-trixie@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/pme
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+      - run: uv python install
+      - run: uv sync --frozen
+      - run: uv run pytest
+
+  # Proves the stack, not the code: compose healthy inside 90 s, the alert
+  # rules parse, and a backup restores to the row count recorded at backup
+  # time (anchor lines 540 and 543). Independent of the src tests by design.
+  infra:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the Postgres image
+        run: docker compose build postgres
+      - name: Bring the stack up and wait for health
+        run: docker compose up -d --wait --wait-timeout 90
+      - name: Assert all four services are healthy
+        run: |
+          set -euo pipefail
+          docker compose ps --format '{{.Name}} {{.Health}}'
+          healthy=$(docker compose ps --format '{{.Name}} {{.Health}}' \
+            | grep -c ' healthy$' || true)
+          echo "healthy services: $healthy"
+          # `up -d --wait` exits 0 even for a container that crash-loops
+          # after starting, so the count is the assertion.
+          test "$healthy" -eq 4
+      - name: Check the alert rules parse
+        run: |
+          docker run --rm -v "$PWD/deploy:/deploy" --entrypoint promtool \
+            prom/prometheus:v3.5.0 check rules /deploy/alerts.yml
+      - name: Restore drill
+        # Through bash so the step does not depend on the file mode surviving
+        # the checkout.
+        run: bash deploy/restore_drill.sh
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200

@@ -1,0 +1,311 @@
+---
+# Provenance for the captured Polymarket Gamma payloads in this directory.
+#
+# Why this file exists: a fixture with no provenance is an assertion nobody
+# can re-derive. Phase 7's done-when (plan line 622) and Phase 6's (line 608)
+# both require payloads that "parse offline from fixtures". A test can tell a
+# venue change from a hand-edited fixture only if the capture says where the
+# bytes came from.
+#
+# Read this before trusting either file as an oracle. Both are real 200
+# bodies, but neither capture recorded the request URL, the timestamp, or the
+# OpenAPI version it was taken against, so those three facts are `unknown`
+# rather than guessed. A renamed field in a future probe is detectable only
+# against a pinned spec version, and there is not one here.
+
+schema_version: 1
+captured_by: >-
+  orchestrator probe, recorded in the plan's "Verified venue API facts" block
+capture_metadata_recorded: false
+# ^ No capture script, no request log, no response headers, no timestamp.
+#   Everything below is read out of the bytes themselves. Nothing is inferred
+#   except where `confidence` says so.
+
+files:
+
+  - file: gamma_markets_200.json
+    original_name: gamma1.json
+    renamed_in: >-
+      planning-stage commit, git mv gamma1.json ->
+      tests/venues/polymarket/fixtures/gamma_markets_200.json
+    endpoint: https://gamma-api.polymarket.com/markets
+    endpoint_confidence: inferred
+    # The path is inferred from the payload shape and from the plan's own
+    # claim (line 85) that the orchestrator probed "the Gamma market object".
+    # The query string is recorded nowhere, and it matters: the plan says
+    # `limit` is capped at 100 silently and `offset` at 2000 (line 85), so
+    # the parameters decide which page this is.
+    http_status: 200
+    # Not recorded either. 200 is asserted by the plan (line 74, "live
+    # unauthenticated probes") and is consistent with a well-formed body,
+    # but no status line was persisted.
+    object_type: array of market objects, length 1
+    # Correcting the brief: this file is NOT a bare market object. The
+    # top-level value is a JSON array whose single element is the market
+    # object, which is what GET /markets returns. A parser written against
+    # "a market object" fails on the first character.
+    object_count: 1
+    identifying_keys:
+      id: "559651"
+      conditionId: >-
+        0xa467b14d51f01b957109d9cbb1d6c124fab2a089d52ed8f471d23c2812e743b7
+      slug: xi-jinping-out-before-2027
+      question: present, prose, not an identifier
+      clobTokenIds: >-
+        JSON STRING holding two uint256 token ids; index 0 is YES
+      nested_event_id: "30828"
+      # ^ markets[0].events[0].id
+    key_count: 91
+    state_at_capture:
+      active: true
+      closed: false
+      acceptingOrders: true
+      negRisk: false
+      feesEnabled: true
+      lastTradePrice: 0.012
+      bestBid: 0.011
+      bestAsk: 0.012
+    captured_at: unknown
+    openapi_version: unknown
+
+  - file: gamma_events_200.json
+    original_name: event1.json
+    renamed_in: >-
+      planning-stage commit, git mv event1.json ->
+      tests/venues/polymarket/fixtures/gamma_events_200.json
+    endpoint: https://gamma-api.polymarket.com/events
+    endpoint_confidence: inferred
+    # Same caveat as above. The 500/10 s rate on /events (plan line 99) is a
+    # rate fact; the paging parameters that produced this page are lost.
+    http_status: 200
+    object_type: >-
+      array of event objects, length 1, each carrying a nested `markets` array
+    # Also an array at the top level, not a bare event object. The nested
+    # markets array has length 1.
+    object_count: 1
+    nested_markets_count: 1
+    identifying_keys:
+      id: "2890"
+      slug: >-
+        nba-will-the-mavericks-beat-the-grizzlies-by-more-than-5pt5-points-in-their-december-4-matchup
+      ticker: present
+      title: >-
+        NBA: Will the Mavericks beat the Grizzlies by more than 5.5 points in
+        their December 4 matchup?
+      nested_market_id: "239826"
+      # ^ markets[0].id
+      nested_conditionId: >-
+        0x064d33e3f5703792aafa92bfb0ee10e08f461b1b34c02c1f02671892ede1609a
+    key_count: 47
+    state_at_capture:
+      active: true
+      closed: true
+      # A closed market, so this fixture cannot prove the trade gate in the
+      # open direction. See observation OBS-2.
+      closedTime: "2021-12-05 20:37:01+00"
+      endDate: "2021-12-04T00:00:00Z"
+      markets_0_bestBid: 0
+      markets_0_bestAsk: 1
+      markets_0_lastTradePrice: 0
+      markets_0_feesEnabled: false
+    captured_at: unknown
+    openapi_version: unknown
+
+
+# ---------------------------------------------------------------------------
+# What these payloads contradict in the plan's "Verified venue API facts"
+# block. Every entry below was checked against the bytes with python3, not
+# read off the plan. Each names the plan line it contradicts.
+# ---------------------------------------------------------------------------
+observations:
+
+  - id: OBS-1
+    verdict: CONFIRMED, with a file scope the brief did not have
+    contradicts_plan_line: 75
+    plan_claim: >-
+      outcomes, outcomePrices, clobTokenIds, umaResolutionStatuses, clobRewards
+      are JSON STRINGS
+    observed: >-
+      clobRewards is a JSON array of objects in gamma_markets_200.json's
+      market: [{"id":"303430","conditionId":"0xa4...",
+      "assetAddress":"0x2791...","rewardsAmount":0,"rewardsDailyRate":6,
+      "startDate":"2026-11-17","endDate":"2500-12-31"}]. In
+      gamma_events_200.json the key is absent from markets[0] entirely, so that
+      file cannot settle the question either way.
+    verified_by: python3 json.load; type(clobRewards) is list
+    why_it_matters: >-
+      An adapter that calls json.loads on clobRewards raises on the market
+      payload and returns None on the event payload. Two different failures
+      from one documented rule. Phase 7's "JSON-string decoding" task (line
+      618) assumes one shape. The other four fields in the same sentence ARE
+      JSON strings in both files, so only this one field is wrong.
+    severity: medium
+
+  - id: OBS-2
+    verdict: CONFIRMED
+    contradicts_plan_line: 97
+    plan_claim: trade gate is active && !closed && acceptingOrders
+    observed: >-
+      gamma_events_200.json's markets[0] has no acceptingOrders key.
+      `"acceptingOrders" in markets[0]` is False. The same object also lacks
+      orderMinSize, negRisk, orderPriceMinTickSize and tickSize, all of which
+      the /markets payload carries.
+    verified_by: >-
+      python3 `"acceptingOrders" in em` -> False; key-set diff against
+      markets[0]
+    why_it_matters: >-
+      The gate is written as a three-term conjunction over a shape that the
+      /events endpoint does not return. An adapter reading it with dict[key]
+      raises; with .get(key) it evaluates None, which is falsy, so every market
+      discovered through /events is silently untradable. Worse for the plan's
+      line 98 claim that "orderMinSize is a USDC NOTIONAL": orderMinSize is
+      absent here too, so a clip computed from an /events-discovered market has
+      no minimum at all.
+    severity: high
+    note: >-
+      This market is closed:true, so the gate would refuse it on the second
+      term anyway. That hides the defect rather than disproving it. The fixture
+      cannot distinguish "refused because closed" from "refused because the key
+      is missing", which is exactly the kind of single-cause test the plan
+      needs two fixtures for.
+      See methodology/test-design-techniques.md, "A decision table enumerates
+      conditions against actions and exposes combinations prose hides": a
+      three-condition conjunction collapsed into one observation tests one
+      column and claims the table.
+
+  - id: OBS-3
+    verdict: CONFIRMED
+    contradicts_plan_line: 377
+    plan_claim: >-
+      Gamma publishes prices such as
+      0.0000004113679809846114013590098187297978 (34 significant digits,
+      observed in event1.json); quantized to 6 dp that becomes 0.
+    observed: >-
+      gamma_events_200.json markets[0].outcomePrices is the JSON string
+      ["0.0000004113679809846114013590098187297978",
+      "0.9999995886320190153885986409901813"].
+      Decimal("0.0000004113679809846114013590098187297978") * 1_000_000 is
+      0.4113679809846114013590098187 micros, which quantizes to 0. The literal
+      has 34 significant digits. The two prices sum to 1 exactly.
+    verified_by: python3 Decimal arithmetic; no float involved
+    why_it_matters: >-
+      Confirms PRICE_BELOW_TICK is a real refusal path and not a hypothetical.
+      With the price quantized to 0, L1 = clip * (1e6 - (0 + ask_b)) reads as a
+      ~100% edge on a market whose YES side is quoted at 4.1e-7. It also
+      confirms this fixture is the oracle for that code, and that the plan's
+      own paragraph cites the file by its old name (see OBS-5).
+    severity: high
+
+  - id: OBS-4
+    verdict: CONFIRMED, not asserted by the plan
+    contradicts_plan_line: null
+    plan_claim: nothing; recorded for P20 and for Phase 9's identity work
+    observed: >-
+      gamma_events_200.json markets[0] carries feesEnabled:false and
+      fee:"20000000000000000" at the same time. gamma_markets_200.json's market
+      carries feesEnabled:true and no fee key at all.
+    verified_by: python3 dict lookups on both payloads
+    why_it_matters: >-
+      The fee registry (P20) reads feesEnabled/feeType/feeSchedule. Here the
+      disabled flag and the non-zero fee disagree, and the string's scale is
+      undocumented. Any resolver that trusts feesEnabled alone, or that parses
+      `fee` as micros, produces a wrong L3 on this market. Recorded as a shape
+      fact; not a claim about the plan.
+    severity: medium
+
+  - id: OBS-5
+    verdict: CONFIRMED
+    contradicts_plan_line: 377
+    plan_claim: observed in `event1.json`
+    observed: >-
+      No file named event1.json exists. It was renamed to
+      gamma_events_200.json. The plan's PRICE_BELOW_TICK paragraph still cites
+      the old name, and no other passage in the plan names either fixture file.
+    verified_by: >-
+      git status shows the rename; rg finds event1.json only on line 377
+    why_it_matters: >-
+      A reader following the citation lands on nothing. This is the one
+      dangling reference the rename left behind.
+    severity: low
+
+
+# ---------------------------------------------------------------------------
+# Fixture payloads that phase done-whens require but that do not exist yet.
+# Every entry names the phase and the line whose acceptance cannot be met.
+# ---------------------------------------------------------------------------
+missing:
+
+  - what: Kalshi market object, 200
+    required_by: >-
+      Phase 6 done-when, line 608: "a market ... parses offline from fixtures"
+    note: >-
+      Needs the fixed-point dollar strings (_dollars, up to 6 dp) and the _fp
+      count fields, per the facts block. A hand-written stand-in proves nothing
+      about the encoding.
+
+  - what: Kalshi event page, 200
+    required_by: Phase 6 done-when, line 608, "an event page"
+    note: >-
+      Also the only way to exercise the 200-per-page clamp (facts block line
+      61).
+
+  - what: Kalshi order book, 200, depth=3
+    required_by: Phase 6 done-when, line 608, "an order book"
+    note: >-
+      Must carry BIDS ONLY on both sides in ascending order, so best bid is the
+      LAST element, plus one variant with an empty side omitted entirely. The
+      derived-ask rule (ask_yes = 1 - best_no_bid) has no fixture without it.
+
+  - what: Kalshi candlestick window, 200
+    required_by: Phase 6 done-when, line 608, "a candlestick window"
+    note: >-
+      Include one candle with no trades (price: {}) so the null path has a
+      case.
+
+  - what: one Kalshi error status
+    required_by: >-
+      Phase 6 testing, line 606: "recorded fixtures for 200/400/401/429"
+    note: >-
+      Only the 200 exists. The 429 is the valuable one: the facts block says it
+      carries NO Retry-After, so the retry path must be proven without it. A
+      401 from clock skew is the second.
+
+  - what: Polymarket CLOB /book, 200
+    required_by: >-
+      Phase 7 done-when, line 622: "a book ... parses offline from fixtures"
+    note: >-
+      Must include tick_size, min_order_size, neg_risk, hash and timestamp: the
+      hash is the keyframe oracle (D-04, D-07) and the timestamp is the only
+      age basis Polymarket gives, so a fixture without them cannot test
+      AGE_UNVERIFIABLE either way.
+
+  - what: Polymarket CLOB /prices-history, 200
+    required_by: Phase 7 done-when, line 622, "a price history"
+    note: >-
+      Include the terminal "now" point the adapter must drop (facts block line
+      91), or the drop rule is untested.
+
+  - what: Polymarket Data /v2/resolutions, 200
+    required_by: Phase 7 done-when, line 622, "a resolution"
+    note: >-
+      Must carry proposed_price 69 (the UNSET sentinel) and micro-USDC payouts,
+      plus one 50-50 split. This is the only fixture that can prove the
+      SETTLEMENT_DIVERGENCE gate (plan line 311) is reachable.
+
+  - what: one Kalshi WS frame log
+    required_by: Phase 12 testing, line 700, "recorded-session replay"
+    note: >-
+      Needs orderbook_snapshot then orderbook_delta with per-sid contiguous
+      seq, one signed delta_fp, and one snapshot with an empty side omitted.
+
+  - what: one Polymarket WS frame log
+    required_by: Phase 13 testing, line 716, "recorded-session replay"
+    note: >-
+      Needs the first frame as a JSON ARRAY, a book frame keyed by hash, and a
+      price_change whose size is the new aggregate size, including one 0 that
+      removes a level.
+
+# Not covered by any fixture, and no phase can manufacture it: historical L2
+# depth. The plan states this as R1 and as the reason capture starts at
+# P12/P13. Recorded here so nobody reads "fixtures complete" as "history
+# exists".

@@ -1,1 +1,123 @@
 # predict-in-market
+
+A cross-venue prediction-market mispricing engine. It ingests Kalshi and Polymarket
+market data, matches equivalent markets across the two venues, and reports an edge
+ladder from theoretical probability deviation down to executable edge after fees,
+depth and settlement risk. Read-only: it never places an order.
+
+**State: Phase 1 and Phase 2 are implemented.** The scaffold, module boundaries, typed
+settings, JSON logs, metrics endpoint, health and readiness probes, the local stack, the
+alert rules and the restore drill exist and run in CI. Contracts, schema and the venue
+adapters start at Phase 3.
+
+## Development
+
+Run these in order, on a host with `uv` and a container runtime (Docker Desktop, or
+Podman with the compose plugin):
+
+```bash
+docker compose up -d --wait    # exits 0 only when all four services are healthy
+uv sync
+uv run python -m pme.api       # uvicorn on 127.0.0.1:8000, JSON logs
+uv run pytest
+uv run lint-imports
+uv run mypy src
+uv run ruff check .
+```
+
+`uv run pytest` passes with no containers running: the integration tests skip when
+Postgres and Redis are unreachable.
+
+`uv run python -m pme.api` refuses to start until the five fail-closed settings and
+`API_STATIC_TOKEN` are set. `.env.example` lists every setting; copy it to `.env` and
+fill in the blanks. The process serves `/metrics`, `/healthz` and `/readyz`.
+
+Four checks need containers, so they only run in CI: `docker compose up -d --wait`,
+`promtool check rules deploy/alerts.yml`, `deploy/restore_drill.sh`, and the whole
+workflow in `.github/workflows/ci.yml`.
+
+Backup and restore: `deploy/backup.md` states the RPO, the schedule, the destination
+and the retention; `docs/runbooks/restore.md` is the operator runbook and the drill.
+
+## Start here
+
+| Path | What it is |
+|---|---|
+| `plans/task-architect-prediction-market-mispricing-engi-plan.md` | The full design and the 30-phase implementation plan. Decisions D-01…D-10, the data model, the pricing ladder, the risk register, and every phase's acceptance check. |
+| `tests/venues/polymarket/fixtures/` | Two captured Polymarket Gamma payloads with their provenance. No Kalshi payload exists yet. |
+| `docker-compose.yml` and `deploy/` | The local stack: Postgres 17 with pgBackRest, Redis 8, SeaweedFS, Prometheus, and the backup and restore scripts. |
+
+## Where to begin
+
+Phase 11 is the decision point and needs only P1, P2 and P3. It answers "after fees,
+does any matched pair hold a positive edge for more than ten minutes?" with a
+pre-registered rule. Build it first; the streaming pipeline is only worth building if
+it says PROCEED.
+
+Phases 1 and 2 are done. Nothing reaches a database until Phase 4's migrations apply,
+so that schema is the first thing to prove.
+
+## Open decisions before execution
+
+Three answers change the plan, and each is listed in the plan's Blockers section: the
+dbt deferral, the depth-retention window, and whether verification needs one static
+token or two named verifiers. The last one changes the audit table, so it is needed
+before Phase 29 freezes the API.
+
+## Conventions
+
+- Money is integer micros. Never float. `price_micros` is 0…1_000_000.
+- Every quantity carries a `qty_basis`: contract, share, or notional.
+- A rung is a number or `NOT_COMPUTED` with a reason. An unknown cost is never zero.
+- A number without a timestamp is a bug.
+
+## Deviations from the design plan
+
+- Dev object store is SeaweedFS 4.56, not MinIO (D-09 records MinIO as source-only) and
+  not Garage (no object versioning or Object Lock, which anchor line 442 requires). The
+  plain S3 API behind `S3_ENDPOINT_URL` keeps the swap open.
+
+- `/metrics` is a plain FastAPI route over `generate_latest()`, not `app.mount` (anchor
+  lines 432 and 523) and not `app.add_route`: `add_route("/metrics", make_asgi_app())`
+  raises `TypeError: ... missing 2 required positional arguments: 'receive' and 'send'`
+  at request time on prometheus-client 0.26.0, and `mount` answers 307 to `/metrics/`,
+  which a scraper configured with `metrics_path: /metrics` should not have to follow.
+
+- Python floor is 3.11 and `.python-version` pins 3.11, so the claimed floor is the
+  interpreter that runs.
+
+- Redis publishes on loopback (`127.0.0.1:6379`) although plan task 8 asked for no
+  published port: the engine runs on the host in the documented dev path.
+
+- Anchor line 535 says "Four" fail-closed settings and then lists five, once line 530
+  fixes Polymarket conflation at 0. Five are implemented. `API_STATIC_TOKEN` is required
+  as well, because it is the only barrier on the read routes (anchor line 438) and an
+  empty default would ship an open API.
+
+- Infrastructure acceptance runs in CI, not on a developer host: `docker` and `promtool`
+  are absent here, so compose health, `promtool check rules` and the restore drill are
+  proven by the `infra` job in `.github/workflows/ci.yml`.
+
+- `pricing` arithmetic purity (no `float`, no `Fraction` for fee division, per D-02) is
+  not expressible in import-linter; the AST test belongs to Phase 3, when the module has
+  a body.
+
+- The dev bronze bucket has no object lock or versioning enabled. SeaweedFS supports
+  both, and anchor line 442 requires them on the bronze prefix; it is a bucket setting,
+  so `deploy/backup.md` records the flag and the stack leaves it off.
+
+- `deploy/alerts.yml` carries seven rules, the count plan task 9 and anchor line 430
+  both name. The anchor's metric table also marks `contract_validation_failures_total`,
+  `redis_stream_pending_age_seconds` and `http_429_total` as "panel + alert", so those
+  three alert obligations wait for the phase that emits them.
+
+- The freshness alert compares against the 5000 ms floor of `max(5 s, 3 x conflation)`.
+  A Prometheus rule cannot read the application setting, so above 1666 ms of configured
+  conflation the threshold has to be raised by hand; the rule says so inline.
+
+- `import-linter` is a static analysis. `importlib.import_module` and `__import__`
+  inside a lower layer pass every contract, which is stated in `.importlinter`.
+
+- Plan task 2 names `tests/architecture/test_contract_covers_modules.py`. The module
+  coverage assertion lives in `tests/architecture/test_import_contract.py` instead, so
+  one file holds all three import-contract proofs.

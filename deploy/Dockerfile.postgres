@@ -1,0 +1,25 @@
+# Postgres with pgBackRest inside the same image.
+#
+# archive_command runs as a child of the postmaster, so the pgbackrest binary must
+# be in this image, not in a sidecar that would also want the data directory.
+# Rebuild this image only when the pgBackRest pin moves; nothing here is per-deploy.
+FROM postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+
+# apt.postgresql.org is already configured in the official image (trixie-pgdg),
+# so this resolves to the current PGDG build, 2.58 or newer. The `http://` S3
+# endpoint form used in deploy/pgbackrest.conf needs >= 2.58.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends pgbackrest; \
+    rm -rf /var/lib/apt/lists/*
+
+# archive-async needs a spool path the postmaster can write, and pgBackRest logs
+# to /var/log/pgbackrest. Neither directory exists in the base image.
+RUN install -d -o postgres -g postgres -m 0750 \
+        /var/lib/pgbackrest/spool \
+        /var/log/pgbackrest
+
+# include_dir in the generated postgresql.conf so /etc/postgresql/conf.d is read.
+# initdb copies postgresql.conf.sample, so this only applies to a fresh volume:
+# archive_mode = on needs a restart and must be set before the first start.
+RUN printf "\ninclude_dir = '/etc/postgresql/conf.d'\n" >> /usr/share/postgresql/postgresql.conf.sample

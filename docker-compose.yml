@@ -1,0 +1,157 @@
+# Local stack for the PME engine (anchor Phase 2). Every service carries a
+# healthcheck, so the gate is:
+#
+#   docker compose up -d --wait --wait-timeout 90
+#
+# Images are pinned by digest as well as tag; bump both together. The engine
+# runs on the host in the documented dev path, so only loopback ports are
+# published.
+
+name: pme
+
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.postgres
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: pme
+    ports:
+      # Loopback only. Nothing outside this host may reach the database.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # include_dir points here; see deploy/Dockerfile.postgres.
+      - ./deploy/postgres-archive.conf:/etc/postgresql/conf.d/10-archive.conf:ro
+      - ./deploy/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d pme"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    # pi-lens-ignore: line-length
+    image: redis:8.12.0-trixie@sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
+    # AOF everysec plus RDB, and no eviction: a silent maxmemory eviction would
+    # drop stream entries a lagging consumer never read (anchor D-08).
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      # Deviation from plan task 8, which asked for no published port: the
+      # engine runs on the host in the documented dev path, so it needs
+      # REDIS_URL to resolve. Loopback-only keeps it off every other interface.
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  seaweedfs:
+    # pi-lens-ignore: line-length
+    image: chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    # The image entrypoint is /entrypoint.sh, which does not pass `server`
+    # through unchanged, so the shell below is the entrypoint instead.
+    entrypoint: ["/bin/sh", "-c"]
+    # One process serves master (9333), volume, filer and S3 gateway (8333).
+    #
+    # Bucket creation lives here because pgBackRest does not create an S3
+    # bucket: it fails when `pme-backups` is absent, which breaks
+    # deploy/backup.sh and the restore drill. A fifth one-shot service is the
+    # obvious home for it, but `up --wait` treats an exited container as a
+    # failure on some compose versions. So the gateway creates its own buckets,
+    # then waits on the server. `$$` is compose's escape for a literal `$`.
+    command: |
+      set -e
+      /usr/bin/weed server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json &
+      server_pid=$$!
+      trap 'kill -TERM "$$server_pid" 2>/dev/null || true' TERM INT
+      master=127.0.0.1:9333
+      tries=0
+      while [ "$$tries" -lt 60 ]; do
+        for b in pme-bronze pme-backups; do
+          printf 's3.bucket.create -name %s\n' "$$b" \
+            | /usr/bin/weed shell -master="$$master" >/tmp/c.log 2>&1 || true
+        done
+        printf 's3.bucket.list\n' \
+          | /usr/bin/weed shell -master="$$master" >/tmp/b.log 2>&1 || true
+        if grep -q pme-bronze /tmp/b.log; then
+          if grep -q pme-backups /tmp/b.log; then
+            echo "buckets ready: pme-bronze pme-backups"
+            break
+          fi
+        fi
+        tries=$$((tries + 1))
+        sleep 1
+      done
+      # Fail closed. A re-run reports "already exists" on stderr and exits 1,
+      # so the listing is the assertion, not the create exit code.
+      grep -q pme-bronze /tmp/b.log
+      grep -q pme-backups /tmp/b.log
+      wait "$$server_pid"
+    environment:
+      # Read by the engine on the host, not by this process. Kept here so the
+      # dev values live beside the service they describe.
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_BUCKET: pme-bronze
+    ports:
+      - "127.0.0.1:8333:8333"
+      - "127.0.0.1:9333:9333"
+    volumes:
+      - seaweeddata:/data
+      - ./deploy/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      # Alpine image: busybox wget, no curl. Master status only: S3 gateway
+      # liveness is proved end to end by pgBackRest's stanza-create in the CI
+      # infra job, which is a stronger check than an unauthenticated GET.
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:9333/cluster/status
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  prometheus:
+    # pi-lens-ignore: line-length
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheusdata:/prometheus
+    extra_hosts:
+      # On Linux the engine's metrics endpoint on the host is not reachable
+      # without this mapping; Docker Desktop provides the name already.
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:9090/-/ready
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  seaweeddata:
+  prometheusdata:
