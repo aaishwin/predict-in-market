@@ -10,9 +10,12 @@ rule_files:
 
 scrape_configs:
   # The API and the engine run on the host in the documented dev path, so this
-  # target resolves to the host, not to a container. A target that is down does
-  # not affect the /-/ready healthcheck, so the stack still comes up before the
-  # engine is started.
+  # target is the host loopback, not a container. Docker Desktop proxies host
+  # loopback into the container; Linux does not, so there the engine must be
+  # started with API_BIND_HOST=0.0.0.0, or the target stays down and no SLO
+  # rule in deploy/alerts.yml can fire. A target that is down does not affect
+  # the /-/ready healthcheck, so the stack still comes up before the engine is
+  # started.
   - job_name: pme-api
     metrics_path: /metrics
     static_configs:

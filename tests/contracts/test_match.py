@@ -17,11 +17,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-# `src/pme/py.typed` does not exist, so mypy cannot read the first-party package
-# and every `from pme...` import needs this ignore. The fix is one empty marker
-# file under `src/`, a src change owned by the backend agent, not a test change.
-from pme.contracts.enums import Tier  # type: ignore[import-untyped]
-from pme.contracts.match import (  # type: ignore[import-untyped]
+from pme.contracts.enums import Tier
+from pme.contracts.match import (
     REQUIRED_GATES,
     GateId,
     GateOutcome,

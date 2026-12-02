@@ -12,9 +12,8 @@ from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-# src/pme carries no py.typed marker, so mypy skips it; the repo annotates that gap.
-from pme.contracts.enums import QtyBasis, ReasonCode, Unit  # type: ignore[import-untyped]
-from pme.contracts.quantity import (  # type: ignore[import-untyped]
+from pme.contracts.enums import QtyBasis, ReasonCode, Unit
+from pme.contracts.quantity import (
     BasketBasisMismatch,
     Quantified,
     Refusal,

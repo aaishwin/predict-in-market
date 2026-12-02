@@ -20,13 +20,14 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from pme.contracts import (  # type: ignore[import-untyped]
+from pme.contracts import (
     CLAIM_HASH_VERSION,
     ClaimFields,
     Comparator,
     GroupRole,
     MarketStatus,
     MarketVersion,
+    Outcome,
     claim_hash,
     parse_token_ids,
 )
@@ -40,9 +41,10 @@ SUBJECT = "cpi_yoy"
 # The digest of `ClaimFields.from_market_version(base_version(), subject=SUBJECT)`.
 # Pinned on purpose: a change to the canonicalisation (key set, separators,
 # empty-string handling, tuple-vs-list) must FAIL this test rather than quietly
-# produce a different digest under the same `v1:` prefix, which would make every
+# produce a different digest under the same `v2:` prefix, which would make every
 # stored version row wrong without anything going red.
-PINNED_BASE_CLAIM_HASH = "v1:1c7303900646ef3e39cb51bc77637d6414ab6af6f6e62a7c7b4c4965162772a1"
+# Recomputed for v2, which hashes the outcome labels rather than their indices.
+PINNED_BASE_CLAIM_HASH = "v2:89c58e6ac91cb4c8332261b4754a49ce9c313b600cd7666223e5eb0601000d00"
 
 HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 
@@ -65,7 +67,7 @@ def base_version() -> MarketVersion:
         rules_secondary=None,
         series_id="KXCPIYOY",
         market_status=MarketStatus.ACTIVE,
-        outcome_indices=(0, 1),
+        outcomes=(Outcome(index=0, label="YES"), Outcome(index=1, label="NO")),
     )
 
 
@@ -149,7 +151,7 @@ def test_rules_whitespace_is_collapsed() -> None:
         deadline_ms=1_800_000_000_000,
         time_basis="instant",
         tick_micros=10_000,
-        outcomes=("0", "1"),
+        outcomes=("YES", "NO"),
         rules_normalized="  a   b ",
     )
 
@@ -165,7 +167,7 @@ def test_empty_rules_and_absent_rules_hash_the_same() -> None:
         "deadline_ms": 1_800_000_000_000,
         "time_basis": "instant",
         "tick_micros": 10_000,
-        "outcomes": ("0", "1"),
+        "outcomes": ("YES", "NO"),
     }
 
     assert claim_hash(ClaimFields(**common, rules_normalized="")) == claim_hash(
@@ -182,7 +184,7 @@ def test_whitespace_only_rules_hash_like_no_rules() -> None:
         "deadline_ms": 1_800_000_000_000,
         "time_basis": "instant",
         "tick_micros": 10_000,
-        "outcomes": ("0", "1"),
+        "outcomes": ("YES", "NO"),
     }
 
     assert claim_hash(ClaimFields(**common, rules_normalized="   ")) == claim_hash(
@@ -199,8 +201,9 @@ def test_claim_hash_is_versioned_and_hex() -> None:
     digest = claim_hash(claim_of(base_version()))
 
     assert digest.startswith(f"{CLAIM_HASH_VERSION}:")
-    assert CLAIM_HASH_VERSION == "v1"
-    assert HEX64.match(digest.removeprefix("v1:")), digest
+    # v2 hashes the outcome labels, so a relabelled market cannot keep its digest.
+    assert CLAIM_HASH_VERSION == "v2"
+    assert HEX64.match(digest.removeprefix(f"{CLAIM_HASH_VERSION}:")), digest
 
 
 def test_pinned_base_claim_digest() -> None:
@@ -213,15 +216,74 @@ def test_pinned_base_claim_digest() -> None:
 
 
 def test_a_version_with_no_outcome_set_cannot_be_projected_to_a_claim() -> None:
-    """Fail-late edge: `outcome_indices` defaults to `()`, so this builds and then raises.
+    """Fail-late edge: `outcomes` defaults to `()`, so this builds and then raises.
 
     Construction accepts a version with no outcome set and the failure lands at
     projection time instead, which is one frame later than an adapter would look.
     """
-    version = base_version().model_copy(update={"outcome_indices": ()})
+    version = base_version().model_copy(update={"outcomes": ()})
 
     with pytest.raises(ValidationError, match="outcomes"):
         claim_of(version)
+
+
+# --------------------------------------------------------------------------- #
+# The claim covers the outcome LABELS, not their positions (anchor line 782)
+# --------------------------------------------------------------------------- #
+# v1 hashed `outcome_indices`, so a venue that relabelled a market (YES/NO to
+# Up/Down, or a swap) hashed identically and no amendment was recorded. The claim
+# is what a human verified, so the label has to be inside it.
+
+
+def _version_with(labels: tuple[tuple[int, str], ...]) -> MarketVersion:
+    """A full re-construction, not `model_copy`: an update dict skips validation."""
+    fields = base_version().model_dump()
+    fields["outcomes"] = tuple(Outcome(index=index, label=label) for index, label in labels)
+    return MarketVersion(**fields)
+
+
+def test_swapping_the_outcome_labels_changes_the_claim_hash() -> None:
+    """Same indices, different labels, different claim: the v1 collision this closes."""
+    canonical = _version_with(((0, "YES"), (1, "NO")))
+    swapped = _version_with(((0, "NO"), (1, "YES")))
+
+    assert claim_hash(claim_of(canonical)) != claim_hash(claim_of(swapped))
+
+
+def test_relabelling_with_unchanged_indices_changes_the_claim_hash() -> None:
+    """A venue rename is an amendment even when the outcome count and indices match."""
+    before = _version_with(((0, "Yes"), (1, "No")))
+    after = _version_with(((0, "Up"), (1, "Down")))
+
+    assert claim_hash(claim_of(before)) != claim_hash(claim_of(after))
+
+
+def test_the_same_version_hashes_the_same_twice() -> None:
+    """Deterministic: the digest is a function of the claim alone, not of call order."""
+    version = _version_with(((0, "YES"), (1, "NO")))
+
+    assert claim_hash(claim_of(version)) == claim_hash(claim_of(version))
+    assert claim_hash(claim_of(base_version())) == claim_hash(claim_of(base_version()))
+
+
+def test_the_outcome_arrival_order_does_not_change_the_claim_hash() -> None:
+    """Sorted by index: a venue that reorders the array published the same claim."""
+    ascending = _version_with(((0, "YES"), (1, "NO")))
+    descending = _version_with(((1, "NO"), (0, "YES")))
+
+    assert claim_hash(claim_of(descending)) == claim_hash(claim_of(ascending))
+
+
+def test_a_duplicate_outcome_index_is_refused() -> None:
+    """Two outcomes at one index would hash as a set and silently hide a third label."""
+    with pytest.raises(ValidationError, match="outcome index appears more than once"):
+        _version_with(((0, "YES"), (0, "NO")))
+
+
+def test_the_claim_hash_version_is_v2() -> None:
+    """The prefix is the version of what is hashed, so it moves with the label change."""
+    assert CLAIM_HASH_VERSION == "v2"
+    assert claim_hash(claim_of(base_version())).startswith("v2:")
 
 
 # --------------------------------------------------------------------------- #

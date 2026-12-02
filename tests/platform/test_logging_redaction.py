@@ -14,7 +14,7 @@ import pytest
 import structlog
 from pydantic import SecretStr
 
-from pme.platform.logging import (  # type: ignore[import-untyped]
+from pme.platform.logging import (
     CONTEXT_FIELDS,
     bind_context,
     clear_context,

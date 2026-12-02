@@ -85,6 +85,18 @@ class BookView(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _age_is_never_negative(self) -> Self:
+        """A negative age is a clock regression, and it is flagged rather than stored.
+
+        A negative age passes every freshness gate (`age <= 5 s` is true), so it
+        must never reach a row: `assemble_view` reports `CLOCK_REGRESSION`
+        instead (anchor line 168).
+        """
+        if self.age_ms is not None and self.age_ms < 0:
+            raise ValueError(f"age_ms must not be negative, got {self.age_ms}")
+        return self
+
 
 class BookDelta(BaseModel):
     """The delta shape only. `apply`, gap detection and the state machine are P14."""
@@ -155,8 +167,21 @@ def assemble_view(
     """Build a `BookView` from raw levels, deriving best prices and the crossed flag.
 
     An absent side forces `INCOMPLETE` with `MISSING_SIDE`, because a book the
-    engine cannot price on both legs is not LIVE. `now_ms` is supplied rather
-    than read from the clock so the same call is replayable.
+    engine cannot price on both legs is not LIVE: a caller-supplied `status`
+    cannot override that. A level priced `0` micros is a price, not an absent
+    side, so only `None` means missing.
+
+    `now_ms` is supplied rather than read from the clock so the same call is
+    replayable. The age follows this precedence, first match wins:
+
+    1. a missing side: `MISSING_SIDE`, `INCOMPLETE`, `age_ms=None`;
+    2. `now_ms is None`: `age_ms=None` and no age reason, as no clock was given;
+    3. `age_basis="VENUE"` with no `ts_exchange_ms`: `AGE_UNVERIFIABLE` and
+       `age_ms=None`, because a payload with no timestamp is unverifiable rather
+       than age 0 (anchor line 164);
+    4. `now_ms < reference_ms`: `CLOCK_REGRESSION` and `STALE`, because a clock
+       regression is flagged and never corrected (anchor line 168);
+    5. otherwise `age_ms = now_ms - reference_ms`.
     """
     normalized_bid = normalize_best_first(levels_bid, descending=True)
     normalized_ask = normalize_best_first(levels_ask, descending=False)
@@ -165,13 +190,21 @@ def assemble_view(
 
     expected_reason: ReasonCode | None = None
     resolved_status = status if status is not None else BookStatus.LIVE
-    if (not best_bid) or (not best_ask):
+    age_ms: int | None = None
+    if best_bid is None or best_ask is None:
         expected_reason = ReasonCode.MISSING_SIDE
-        if not status:
-            resolved_status = BookStatus.INCOMPLETE
-
-    reference_ms = ts_exchange_ms if age_basis == "VENUE" else ts_recv_ms
-    age_ms = None if (not now_ms or not reference_ms) else now_ms - reference_ms
+        resolved_status = BookStatus.INCOMPLETE
+    elif now_ms is None:
+        pass
+    elif age_basis == "VENUE" and ts_exchange_ms is None:
+        expected_reason = ReasonCode.AGE_UNVERIFIABLE
+    else:
+        reference_ms = ts_exchange_ms if age_basis == "VENUE" else ts_recv_ms
+        if reference_ms is not None and now_ms < reference_ms:
+            expected_reason = ReasonCode.CLOCK_REGRESSION
+            resolved_status = BookStatus.STALE
+        elif reference_ms is not None:
+            age_ms = now_ms - reference_ms
 
     return BookView(
         venue=venue,

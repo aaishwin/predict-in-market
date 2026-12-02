@@ -13,7 +13,7 @@ from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from pme.contracts import (  # type: ignore[import-untyped]
+from pme.contracts import (
     Clip,
     EdgeLadder,
     PaperFill,

@@ -137,8 +137,11 @@ services:
       - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheusdata:/prometheus
     extra_hosts:
-      # On Linux the engine's metrics endpoint on the host is not reachable
-      # without this mapping; Docker Desktop provides the name already.
+      # host-gateway is the bridge gateway, not the host loopback, so it does
+      # not reach a process bound to 127.0.0.1. Starting the engine with
+      # API_BIND_HOST=0.0.0.0 is what makes the scrape work on Linux. The
+      # mapping stays because a stale target is worse than a reachable name;
+      # Docker Desktop provides the name already.
       - "host.docker.internal:host-gateway"
     healthcheck:
       test:

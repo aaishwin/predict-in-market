@@ -16,7 +16,7 @@ import typing
 
 import pydantic
 
-import pme.contracts as contracts  # type: ignore[import-untyped]
+import pme.contracts as contracts
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SRC_PME = REPO_ROOT / "src" / "pme"

@@ -22,10 +22,20 @@ from .quantity import Refusal
 # Half a micro: the smallest positive decimal that still has a non-zero micro.
 _HALF_MICRO = Decimal("0.0000005")
 _MICROS = 1_000_000
+# Largest decimal exponent any venue field can legitimately carry: micros are
+# 1e6, hundredths of a contract are 1e2, so 1e15 is already six orders of slack.
+_MAX_ADJUSTED_EXPONENT = 15
 
 
 def _read_decimal(text: str) -> Decimal | Refusal:
-    """`Decimal(text)` with the three non-numbers turned into a refusal."""
+    """`Decimal(text)` with the non-numbers and the absurd magnitudes refused.
+
+    The magnitude bound is here because the text is untrusted venue input and the
+    cost of converting it is attacker-controlled: `"1e999998"` is 8 bytes that
+    make `value * quantum` raise `decimal.Overflow`, and `"1e400000"` spends
+    seconds building a 400k-digit int. Both must be a `Refusal`, not an exception
+    escaping a function whose contract is to return one (anchor line 552).
+    """
     stripped = text.strip() if isinstance(text, str) else ""
     if not stripped:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail="blank numeric string")
@@ -35,6 +45,14 @@ def _read_decimal(text: str) -> Decimal | Refusal:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"not a decimal: {stripped!r}")
     if not value.is_finite():
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"non-finite decimal: {stripped!r}")
+    if value.adjusted() > _MAX_ADJUSTED_EXPONENT:
+        return Refusal(
+            reason=ReasonCode.TICK_OFF_GRID,
+            detail=(
+                f"magnitude {stripped!r} has exponent {value.adjusted()}, "
+                f"above the {_MAX_ADJUSTED_EXPONENT} a venue field can carry"
+            ),
+        )
     return value
 
 
@@ -123,9 +141,22 @@ def parse_venue_float(value: float | int | str | Decimal) -> int:
     """
     if isinstance(value, bool):
         raise TypeError("a boolean is not a venue number")
-    decimal = value if isinstance(value, Decimal) else Decimal(str(value))
+    # `Decimal(int)` is exact and never goes through `str`, whose 4300-digit limit
+    # raises a message about string digits instead of the magnitude contract below.
+    if isinstance(value, Decimal):
+        decimal = value
+    elif isinstance(value, int):
+        decimal = Decimal(value)
+    else:
+        decimal = Decimal(str(value))
     if not decimal.is_finite():
         raise ValueError(f"venue number is not finite: {value!r}")
+    # Same bound as `_read_decimal`: an exponent past it is not a strike or a
+    # history point, so it is refused here rather than scaled into a wrong micro.
+    # The message names the exponent, never `value`: a repr of a large int hits the
+    # same 4300-digit limit it is meant to report.
+    if decimal.adjusted() > _MAX_ADJUSTED_EXPONENT:
+        raise ValueError(f"venue number magnitude is out of range: exponent {decimal.adjusted()}")
     scaled = decimal * _MICROS
     return int(scaled.to_integral_value(rounding=ROUND_HALF_EVEN))
 

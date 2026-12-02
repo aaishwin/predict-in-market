@@ -14,13 +14,14 @@ import inspect
 import os
 import subprocess
 import sys
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from prometheus_client import Counter, Gauge, Histogram
+from prometheus_client import REGISTRY, Counter, Gauge, Histogram
 
-from pme.api.app import app  # type: ignore[import-untyped]
-from pme.platform import metrics as metrics_module  # type: ignore[import-untyped]
+from pme.api.app import app
+from pme.platform import metrics as metrics_module
 
 # Anchor lines 415-427: every metric with an SLO or an alert behind it.
 ANCHOR_METRICS = (
@@ -106,6 +107,69 @@ def test_metrics_module_declares_every_anchor_metric(metric_name: str) -> None:
     declared = getattr(metrics_module, metric_name, None)
 
     assert isinstance(declared, Counter | Gauge | Histogram), f"{metric_name} undeclared"
+
+
+def _route_labels() -> list[str]:
+    """Every `route` label value on the API latency histogram, from the registry."""
+    labels: list[str] = []
+    for metric in REGISTRY.collect():
+        for sample in metric.samples:
+            if sample.name.startswith("http_request_duration_ms") and "route" in sample.labels:
+                labels.append(sample.labels["route"])
+    return labels
+
+
+def test_a_guessed_url_does_not_become_a_metric_label() -> None:
+    """Anchor line 457: label sets are never evicted, so a 404 must not mint one.
+
+    A raw path label turns every guessed URL into a permanent time series, which is
+    an unbounded memory leak that an unauthenticated client drives. The oracle is
+    the registry: neither requested path may appear as a `route` label, and the
+    bounded placeholder must. Asserted as an absence, because the registry is
+    process-global and other tests' samples share it.
+    """
+    client = TestClient(app)
+    guessed = [f"/guessed-{uuid.uuid4().hex}" for _ in range(2)]
+
+    for path in guessed:
+        assert client.get(path).status_code == 404
+
+    labels = _route_labels()
+    for path in guessed:
+        assert path not in labels, f"the raw path {path!r} became a metric label"
+    assert "unmatched" in labels, labels
+
+
+def _method_labels() -> list[str]:
+    """Every `method` label value on the API latency histogram, from the registry."""
+    labels: list[str] = []
+    for metric in REGISTRY.collect():
+        for sample in metric.samples:
+            if sample.name.startswith("http_request_duration_ms") and "method" in sample.labels:
+                labels.append(sample.labels["method"])
+    return labels
+
+
+def test_an_invented_http_verb_does_not_become_a_metric_label() -> None:
+    """Anchor line 457: the same cardinality rule applies to the `method` label.
+
+    A client may send any token as a method, and every distinct token would be a
+    series that is never evicted. The oracle is the registry: the invented verb
+    may not appear as a `method` label, and the bounded placeholder must. Asserted
+    as an absence plus a presence, because the registry is process-global.
+    """
+    verb = f"FOOBAR{uuid.uuid4().hex[:6]}"
+
+    response = TestClient(app).request(verb, "/healthz")
+    assert response.status_code == 405
+
+    labels = _method_labels()
+    assert verb not in labels, f"the invented verb {verb!r} became a metric label"
+    assert "other" in labels, labels
+    # The label stays informative: a real verb keeps its own value, so a blanket
+    # `method="other"` cannot satisfy the assertion above by erasing the dimension.
+    assert TestClient(app).get("/healthz").status_code == 200
+    assert "GET" in _method_labels(), labels
 
 
 def test_start_metrics_server_takes_a_port() -> None:

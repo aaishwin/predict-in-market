@@ -18,7 +18,7 @@ from typing import Any, get_args
 import pytest
 from pydantic import BaseModel
 
-import pme.contracts as contracts  # type: ignore[import-untyped]
+import pme.contracts as contracts
 
 MODELS_WITHOUT_FLOAT = (
     "BookLevel",

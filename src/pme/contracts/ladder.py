@@ -21,7 +21,6 @@ from .enums import QtyBasis, Realization, ReasonCode, RungStatus, Unit
 from .quantity import Micros, PriceMicros, Refusal, StrictInt
 
 Direction = Literal["D1", "D2"]
-RUNG_COUNT = 5
 
 
 class Clip(BaseModel):
@@ -47,12 +46,12 @@ class Rung(BaseModel):
     @model_validator(mode="after")
     def _value_and_status_agree(self) -> Self:
         not_computed = self.status is RungStatus.NOT_COMPUTED
-        if ( self.value is None) != not_computed:
+        if (self.value is None) != not_computed:
             raise ValueError(
                 "a rung is a number or NOT_COMPUTED: value and status disagree "
                 f"(value={self.value!r}, status={self.status})"
             )
-        if not_computed and  self.reason is None:
+        if not_computed and self.reason is None:
             raise ValueError("NOT_COMPUTED requires a reason code: an unknown cost is never zero")
         if not not_computed and self.reason is not None:
             raise ValueError(f"a computed rung cannot carry a reason: {self.reason}")

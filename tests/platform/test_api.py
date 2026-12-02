@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 # pytest imports tests/conftest.py by path, so it is not an importable distribution.
 from conftest import SERVICE_PORTS, missing_services  # type: ignore[import-not-found]
-from pme.api.app import app  # type: ignore[import-untyped]
+from pme.api.app import app
 
 MISSING_SERVICES = missing_services()
 REACHABLE = sorted(set(SERVICE_PORTS) - set(MISSING_SERVICES))

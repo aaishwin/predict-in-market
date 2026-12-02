@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # The only barrier on the read routes (anchor line 438), so it fails closed on
     # absence, on an empty value and on a token short enough to guess.
     api_static_token: SecretStr = Field(min_length=16)
+    # Loopback exposes nothing outside the host. A compose Prometheus scraping
+    # host.docker.internal on a Linux host needs 0.0.0.0, where that name is the bridge.
+    api_bind_host: str = Field(default="127.0.0.1", min_length=1)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     spill_buffer_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
 

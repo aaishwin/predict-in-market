@@ -19,12 +19,15 @@ import json
 from collections.abc import Mapping
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .enums import Comparator, GroupRole, MarketStatus
 from .quantity import StrictInt
 
-CLAIM_HASH_VERSION = "v1"
+# v2 adds the outcome labels to the hash. v1 hashed only the outcome indices, so a
+# venue that relabelled YES/NO hashed identically and a swap never created a new
+# version. The prefix keeps an old digest visibly a different version.
+CLAIM_HASH_VERSION = "v2"
 TimeBasis = Literal["instant", "close_of_period"]
 
 
@@ -63,7 +66,16 @@ class MarketVersion(BaseModel):
     rules_secondary: str | None = None
     series_id: str | None = None
     market_status: MarketStatus = MarketStatus.ACTIVE
-    outcome_indices: tuple[int, ...] = ()
+    outcomes: tuple[Outcome, ...] = ()
+
+    @model_validator(mode="after")
+    def _outcome_indices_are_unique(self) -> Self:
+        """Two outcomes at one index is a broken market, and it would hash silently."""
+        indices = [outcome.index for outcome in self.outcomes]
+        if len(set(indices)) != len(indices):
+            duplicated = sorted({index for index in indices if indices.count(index) > 1})
+            raise ValueError(f"outcome index appears more than once: {duplicated}")
+        return self
 
 
 class ClaimFields(BaseModel):
@@ -101,7 +113,11 @@ class ClaimFields(BaseModel):
             deadline_ms=version.deadline_ms,
             time_basis=version.time_basis,
             tick_micros=version.tick_micros,
-            outcomes=tuple(str(index) for index in version.outcome_indices),
+            # The label, not the index: the claim covers the outcome set, so a label
+            # swap must produce a new version (anchor line 782).
+            outcomes=tuple(
+                outcome.label for outcome in sorted(version.outcomes, key=lambda o: o.index)
+            ),
             rules_normalized=" ".join(
                 part for part in (version.rules_primary, version.rules_secondary or "") if part
             ),
@@ -120,10 +136,11 @@ def _normalize(value: Any) -> Any:
 
 
 def claim_hash(fields: ClaimFields) -> str:
-    """`"v1:" + sha256` over canonical JSON: sorted keys, integers only, no floats.
+    """`f"{CLAIM_HASH_VERSION}:" + sha256` over canonical JSON: sorted keys, no floats.
 
     The version rides inside the string, so re-canonicalising re-versions
-    instead of silently producing a different digest under the same name.
+    instead of silently producing a different digest under the same name. v2
+    differs from v1 by hashing outcome labels rather than indices.
     """
     canonical = _normalize(fields.model_dump(mode="json"))
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

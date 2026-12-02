@@ -21,10 +21,7 @@ from hypothesis import settings as hyp_settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-# `src/pme/py.typed` does not exist, so mypy cannot read the first-party package
-# and every `from pme...` import needs this ignore. The fix is one empty marker
-# file under `src/`, a src change owned by the backend agent, not a test change.
-from pme.contracts.book import (  # type: ignore[import-untyped]
+from pme.contracts.book import (
     BookDelta,
     BookLevel,
     BookView,
@@ -33,7 +30,7 @@ from pme.contracts.book import (  # type: ignore[import-untyped]
     is_crossed,
     normalize_best_first,
 )
-from pme.contracts.enums import (  # type: ignore[import-untyped]
+from pme.contracts.enums import (
     BookStatus,
     QtyBasis,
     ReasonCode,
@@ -493,6 +490,137 @@ def test_age_ms_is_measured_from_the_venue_timestamp_under_the_venue_basis() -> 
 def test_age_ms_is_none_when_no_clock_is_supplied() -> None:
     view = _assemble(now_ms=None)
     assert view.age_ms is None
+
+
+# Anchor line 164: an age is only meaningful with the clock it was measured
+# against, and a book the engine cannot price is not LIVE whoever says so. The
+# five branches are a precedence list, so each case is run through the whole
+# function and the *first* branch that matches is what must come out. Every case
+# supplies a clock unless the case is about a missing one, so a case that only
+# passes because `now_ms` was `None` cannot hide here.
+AGE_MATRIX: tuple[tuple[str, dict[str, Any], BookStatus, ReasonCode | None, int | None], ...] = (
+    (
+        "missing-bid-side-beats-the-clock-and-the-caller-status",
+        {"levels_bid": (), "status": BookStatus.LIVE, "now_ms": 1_500},
+        BookStatus.INCOMPLETE,
+        ReasonCode.MISSING_SIDE,
+        None,
+    ),
+    (
+        "missing-ask-side-beats-the-clock-and-the-caller-status",
+        {"levels_ask": (), "status": BookStatus.LIVE, "now_ms": 1_500},
+        BookStatus.INCOMPLETE,
+        ReasonCode.MISSING_SIDE,
+        None,
+    ),
+    (
+        "no-clock-supplied",
+        {"now_ms": None},
+        BookStatus.LIVE,
+        None,
+        None,
+    ),
+    (
+        "venue-basis-with-no-exchange-timestamp-is-unverifiable",
+        {"age_basis": "VENUE", "ts_exchange_ms": None, "now_ms": 1_500},
+        BookStatus.LIVE,
+        ReasonCode.AGE_UNVERIFIABLE,
+        None,
+    ),
+    (
+        "clock-regression-under-the-venue-basis",
+        {"age_basis": "VENUE", "ts_exchange_ms": 2_000, "ts_recv_ms": 1_200, "now_ms": 1_500},
+        BookStatus.STALE,
+        ReasonCode.CLOCK_REGRESSION,
+        None,
+    ),
+    (
+        "clock-regression-under-the-receive-basis",
+        {"age_basis": "RECEIVE", "ts_exchange_ms": 1_000, "ts_recv_ms": 2_000, "now_ms": 1_500},
+        BookStatus.STALE,
+        ReasonCode.CLOCK_REGRESSION,
+        None,
+    ),
+    (
+        "receive-basis-age-is-now-minus-receive-time",
+        {"age_basis": "RECEIVE", "ts_recv_ms": 1_200, "now_ms": 1_500},
+        BookStatus.LIVE,
+        None,
+        300,
+    ),
+    (
+        "venue-basis-age-is-now-minus-exchange-time",
+        {"age_basis": "VENUE", "ts_exchange_ms": 1_000, "ts_recv_ms": 1_200, "now_ms": 1_500},
+        BookStatus.LIVE,
+        None,
+        500,
+    ),
+    (
+        "a-fresh-book-has-age-zero",
+        {"age_basis": "RECEIVE", "ts_recv_ms": 1_500, "now_ms": 1_500},
+        BookStatus.LIVE,
+        None,
+        0,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_status", "expected_reason", "expected_age_ms"),
+    [case[1:] for case in AGE_MATRIX],
+    ids=[case[0] for case in AGE_MATRIX],
+)
+def test_age_and_status_follow_the_documented_precedence(
+    overrides: dict[str, Any],
+    expected_status: BookStatus,
+    expected_reason: ReasonCode | None,
+    expected_age_ms: int | None,
+) -> None:
+    view = _assemble(**overrides)
+
+    assert (view.status, view.reason, view.age_ms) == (
+        expected_status,
+        expected_reason,
+        expected_age_ms,
+    )
+
+
+def test_a_negative_age_is_refused() -> None:
+    """A negative age passes `age <= 5 s`, so it must never reach a row (anchor line 168)."""
+    with pytest.raises(ValidationError, match="age_ms must not be negative"):
+        _view(age_ms=-1)
+
+
+def test_a_zero_age_is_accepted() -> None:
+    """`0` is a fresh book, not the same thing as an absent age."""
+    assert _view(age_ms=0).age_ms == 0
+
+
+# --- A zero price is a price, not an absent side (anchor line 565) -----------
+# The whole distinction is `None` versus `0`. A zero bid is a real level a venue
+# can publish; treating it as absent is one bug, and treating an absent side as
+# `0` is the other. Only the second fabricates a free leg.
+
+
+def test_a_zero_priced_bid_is_a_present_level_not_a_missing_side() -> None:
+    """best_bid is `0` and the book is INCOMPLETE because the *ask* side is absent."""
+    view = _assemble(levels_bid=(_level(0),), levels_ask=())
+
+    assert view.best_bid == 0
+    assert view.best_bid is not None
+    assert view.best_ask is None
+    assert view.status is BookStatus.INCOMPLETE
+    assert view.reason is ReasonCode.MISSING_SIDE
+
+
+def test_a_zero_bid_beside_a_live_ask_keeps_the_book_live() -> None:
+    view = _assemble(levels_bid=(_level(0),), levels_ask=(_level(500_000),))
+
+    assert view.best_bid == 0
+    assert view.best_ask == 500_000
+    assert view.status is BookStatus.LIVE
+    assert view.reason is None
+    assert view.crossed is False
 
 
 # --- BookDelta: shape only ---------------------------------------------------

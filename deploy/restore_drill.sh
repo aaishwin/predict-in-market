@@ -85,3 +85,8 @@ if [ "$actual" != "$expected" ]; then
 fi
 
 echo "OK: restored row count $actual matches the count recorded at backup time"
+
+# The drill runs against the dev stack, so this table must not survive it; a
+# failed drill exits above and keeps it on purpose, as the evidence to inspect.
+as_postgres psql -v ON_ERROR_STOP=1 -U postgres -d pme \
+    -c 'DROP TABLE IF EXISTS restore_probe'

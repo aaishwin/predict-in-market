@@ -22,6 +22,8 @@ ROUND_TRIP_CODE = (
     "print(type(settings.api_static_token).__name__)\n"
 )
 
+BIND_HOST_CODE = "from pme.platform.settings import settings\nprint(settings.api_bind_host)\n"
+
 
 def run_child(
     env: dict[str, str], code: str, cwd: pathlib.Path
@@ -103,9 +105,59 @@ def test_populated_environment_round_trips(tmp_path: pathlib.Path) -> None:
     assert result.stdout.split() == ["contract", "0", "SecretStr"], result.stdout
 
 
+# Anchor line 540: the API is bound to loopback unless an operator names another
+# host. A default of `0.0.0.0` publishes an unauthenticated-except-token port on
+# every interface of the host, and nothing in the process would say so.
+
+
+def test_the_api_binds_to_loopback_by_default(tmp_path: pathlib.Path) -> None:
+    result = run_child(child_env(API_BIND_HOST=None), BIND_HOST_CODE, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "127.0.0.1", result.stdout
+
+
+def test_the_api_bind_host_comes_from_the_environment(tmp_path: pathlib.Path) -> None:
+    """The compose Prometheus needs `0.0.0.0` on a Linux host; it is opt-in, not a default."""
+    result = run_child(child_env(API_BIND_HOST="0.0.0.0"), BIND_HOST_CODE, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "0.0.0.0", result.stdout
+
+
+def test_main_passes_the_configured_bind_host_to_uvicorn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`python -m pme.api` passes the setting through; a hard-coded host is the bug."""
+    import pme.api.__main__ as api_main
+    from pme.platform.settings import settings
+
+    recorded: dict[str, object] = {}
+
+    def fake_run(app: str, **kwargs: object) -> None:
+        recorded["app"] = app
+        recorded.update(kwargs)
+
+    # Patched by dotted path: the names are bound inside `pme.api.__main__`.
+    monkeypatch.setattr("uvicorn.run", fake_run)
+    monkeypatch.setattr(
+        "pme.api.__main__.configure_logging", lambda level: recorded.update(level=level)
+    )
+
+    api_main.main()
+
+    assert recorded["host"] == settings.api_bind_host
+    assert recorded["host"] != "0.0.0.0"
+    assert recorded["app"] == "pme.api.app:app"
+    assert recorded["port"] == 8000
+    # uvicorn's own log_config would reformat the JSON logs `configure_logging` set up.
+    assert recorded["log_config"] is None
+    assert recorded["level"] == settings.log_level
+
+
 def test_settings_surface_holds_a_path_not_key_material() -> None:
     """`Settings` carries the key *path*; key material is never stored on it."""
-    from pme.platform.settings import settings  # type: ignore[import-untyped]
+    from pme.platform.settings import settings
 
     dumped = settings.model_dump_json()
 

@@ -10,8 +10,7 @@ from typing import get_args
 
 import pytest
 
-# src/pme carries no py.typed marker, so mypy skips it; the repo annotates that gap.
-from pme.contracts.enums import (  # type: ignore[import-untyped]
+from pme.contracts.enums import (
     BookSource,
     BookStatus,
     Comparator,
@@ -27,7 +26,7 @@ from pme.contracts.enums import (  # type: ignore[import-untyped]
     Tier,
     Unit,
 )
-from pme.platform.settings import QtyBasis as SettingsQtyBasis  # type: ignore[import-untyped]
+from pme.platform.settings import QtyBasis as SettingsQtyBasis
 
 # Written out, not derived from the enum: deriving the expected value from the
 # thing under test proves nothing.
@@ -69,7 +68,17 @@ def test_reason_code_has_exactly_the_29_names_in_order() -> None:
 
 
 def test_rule_amended_and_rule_amendment_are_two_distinct_members() -> None:
-    assert ReasonCode.RULE_AMENDED is not ReasonCode.RULE_AMENDMENT
+    """Two near-identical names are two members, each with its own value.
+
+    Read through `__members__` rather than as `ReasonCode.A is not ReasonCode.B`: the
+    two member literals are disjoint by construction, so a type checker reports the
+    direct comparison as a check that cannot fail.
+    """
+    members = ReasonCode.__members__
+
+    assert members["RULE_AMENDED"].value == "RULE_AMENDED"
+    assert members["RULE_AMENDMENT"].value == "RULE_AMENDMENT"
+    assert members["RULE_AMENDED"] is not members["RULE_AMENDMENT"]
 
 
 def test_every_reason_code_is_a_valid_metric_label() -> None:

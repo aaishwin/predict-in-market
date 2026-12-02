@@ -9,7 +9,7 @@ import random
 
 import pytest
 
-from pme.platform.retry import RetryPolicy, parse_retry_after  # type: ignore[import-untyped]
+from pme.platform.retry import RetryPolicy, parse_retry_after
 
 
 def test_default_policy_schedules_one_delay_per_retry() -> None:
@@ -52,6 +52,40 @@ def test_retry_after_is_honoured_above_the_local_ceiling() -> None:
     policy = RetryPolicy(max_attempts=4, base_delay_s=0.5, max_delay_s=1.0)
 
     assert policy.schedule(retry_after_s=7.5) == [7.5, 7.5, 7.5]
+
+
+def test_a_zero_retry_after_means_retry_now_not_jitter() -> None:
+    """A server that says `Retry-After: 0` asked for an immediate retry.
+
+    Zero is a value, not an absence: `retry_after_s or jitter` would read `0.0` as
+    falsy and wait out the backoff the server explicitly waived.
+    """
+    policy = RetryPolicy(max_attempts=4)
+
+    assert policy.schedule(retry_after_s=0.0) == [0.0, 0.0, 0.0]
+
+
+def test_a_positive_retry_after_is_repeated_for_every_retry() -> None:
+    policy = RetryPolicy(max_attempts=4)
+
+    assert policy.schedule(retry_after_s=2.5) == [2.5, 2.5, 2.5]
+
+
+def test_a_seeded_jitter_schedule_is_reproducible_and_non_zero() -> None:
+    """Without a header the policy jitters, and a seeded run replays exactly."""
+    policy = RetryPolicy(max_attempts=4)
+
+    first = policy.schedule(retry_after_s=None, rng=random.Random(7))
+    second = policy.schedule(retry_after_s=None, rng=random.Random(7))
+
+    assert first == second
+    assert len(first) == 3
+    assert all(delay > 0.0 for delay in first), first
+
+
+def test_delay_for_is_gone_because_it_duplicated_schedule() -> None:
+    """One scheduler, one RNG. A second entry point with its own RNG cannot be seeded."""
+    assert not hasattr(RetryPolicy, "delay_for")
 
 
 @pytest.mark.parametrize(
@@ -101,8 +135,3 @@ def test_a_non_finite_retry_after_falls_back_to_jitter() -> None:
 def test_invalid_policies_are_rejected(build: object) -> None:
     with pytest.raises(ValueError):
         build()  # type: ignore[operator]
-
-
-def test_delay_for_rejects_attempt_zero() -> None:
-    with pytest.raises(ValueError):
-        RetryPolicy().delay_for(0)

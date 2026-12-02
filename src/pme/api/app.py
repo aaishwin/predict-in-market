@@ -15,6 +15,9 @@ defect. One process per container, so the multiprocess registry is never needed.
 
 Importing `pme.platform.metrics` is what registers the SLO families: a scrape of this
 process before that import would expose only the interpreter defaults.
+
+`/metrics`, `/healthz` and `/readyz` stay open on purpose; every operator read route
+lives on `read_router` and carries the static token.
 """
 
 import time
@@ -26,10 +29,16 @@ from psycopg import connect
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.requests import Request
 
+from pme.api.auth import read_router
 from pme.platform.metrics import http_request_duration_ms
 from pme.platform.settings import settings
 
+# A closed label set: any verb a client invents is another permanent series, so a
+# method outside this set is reported as "other".
+_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+
 app = FastAPI(title="pme", version="0.1.0")
+app.include_router(read_router)
 
 
 @app.middleware("http")
@@ -40,9 +49,12 @@ async def observe_request_duration(
     started = time.perf_counter()
     response = await call_next(request)
     route = request.scope.get("route")
-    path = getattr(route, "path", request.url.path)
+    # A 404 has no route, and label sets are never evicted: a guessed URL must not
+    # become a series. Bounded label cardinality beats the raw path.
+    path = getattr(route, "path", "unmatched")
+    method = request.method if request.method in _METHODS else "other"
     elapsed_ms = (time.perf_counter() - started) * 1000
-    http_request_duration_ms.labels(route=path, method=request.method).observe(elapsed_ms)
+    http_request_duration_ms.labels(route=path, method=method).observe(elapsed_ms)
     return response
 
 

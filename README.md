@@ -30,7 +30,9 @@ Postgres and Redis are unreachable.
 
 `uv run python -m pme.api` refuses to start until the five fail-closed settings and
 `API_STATIC_TOKEN` are set. `.env.example` lists every setting; copy it to `.env` and
-fill in the blanks. The process serves `/metrics`, `/healthz` and `/readyz`.
+fill in the blanks. The process serves `/metrics`, `/healthz` and `/readyz`. On a Linux
+host whose Prometheus scrapes from the compose stack, run it with
+`API_BIND_HOST=0.0.0.0`; the default binds loopback only.
 
 Four checks need containers, so they only run in CI: `docker compose up -d --wait`,
 `promtool check rules deploy/alerts.yml`, `deploy/restore_drill.sh`, and the whole
@@ -144,3 +146,16 @@ before Phase 29 freezes the API.
 - Plan task 2 names `tests/architecture/test_contract_covers_modules.py`. The module
   coverage assertion lives in `tests/architecture/test_import_contract.py` instead, so
   one file holds all three import-contract proofs.
+
+- `API_BIND_HOST` is a setting the plan's setting list does not name. It was added
+  because a container cannot reach a loopback-bound host process on Linux, so the
+  documented scrape path cannot work without it. Default `127.0.0.1`, so nothing is
+  exposed unless an operator asks.
+
+- No `up == 0` alert was added for a dead scrape target, because the plan fixes the
+  rule count in `deploy/alerts.yml` at seven (five SLOs plus two gap alerts). A dead
+  target therefore shows on the Prometheus targets page and nowhere else; adding an
+  eighth rule is a plan change, not a config tweak.
+
+- The restore drill drops its `restore_probe` table on success, so running it against
+  the dev stack no longer leaves 5000 rows in `pme` and in every later backup.
