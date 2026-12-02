@@ -5,8 +5,6 @@ Kalshi's 429 carries no `Retry-After`, so a policy that waits for the header han
 the header handling are all proved without sleeping.
 """
 
-
-
 import random
 
 import pytest

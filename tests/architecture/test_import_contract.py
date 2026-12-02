@@ -6,8 +6,6 @@ and a violating tree fails, because a test that only proves failure also passes 
 config is broken the other way.
 """
 
-
-
 import os
 import pathlib
 import re

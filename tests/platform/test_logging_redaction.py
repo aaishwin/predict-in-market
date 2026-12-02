@@ -5,8 +5,6 @@ already capturing, then parses the captured line as JSON. A redaction test that 
 checks a rendered string would pass on a log that dropped the record entirely.
 """
 
-
-
 import json
 import logging
 from collections.abc import Iterator

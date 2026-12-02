@@ -1,0 +1,136 @@
+---
+# Provenance for every fixture in tests/contracts/fixtures/.
+#
+# Why this file exists: a fixture with no provenance is an assertion nobody can
+# re-derive. Plan task T13 requires a `kind: recorded | doc-derived` entry for
+# every file here, and for doc-derived entries the anchor fact line the bytes
+# encode. A test can tell a venue change from a hand-edited fixture only if the
+# capture says where the bytes came from.
+#
+# THE KALSHI FIXTURES ARE DOC-DERIVED UNTIL PHASE 6. No captured Kalshi HTTP
+# response exists anywhere in this repository (see the `missing` list in
+# tests/venues/polymarket/fixtures/_provenance.yaml). Each kalshi_*.json file
+# is a minimal envelope encoding one anchor fact in integer micros, not
+# Kalshi's real wire shape (`orderbook_fp` with fixed-point dollar strings,
+# anchor line 47). Phase 6 replaces them with recorded 200 bodies and deletes
+# the hand-built file rather than adjusting it. Read a Kalshi fixture here as
+# proof of a contract, never as proof of a venue's key names or units.
+#
+# Every `kind: recorded` entry below is a slice of a real capture, but the
+# capture recorded no request URL, timestamp or spec version, so those facts
+# stay out of this file rather than being guessed.
+
+schema_version: 1
+fixture_dir: tests/contracts/fixtures
+
+files:
+
+  # --- recorded: bytes sliced out of a real Polymarket capture ---------------
+
+  - file: gamma_price_34dp.json
+    kind: recorded
+    derived_from: tests/venues/polymarket/fixtures/gamma_events_200.json
+    derived_path: "[0].markets[0].outcomePrices"
+    anchor_fact: >-
+      Gamma publishes a positive price with 34 significant digits, below half a
+      micro, which quantized to 6 dp becomes 0 and would fabricate an edge; the
+      parser must refuse it as PRICE_BELOW_TICK rather than round it down.
+    anchor_lines: [381, 76, 126]
+    tests:
+      - tests/contracts/test_scalars.py
+    # The string below is read out of the file, not retyped. It needs a double
+    # json.loads, because `outcomePrices` is itself a JSON string (line 76).
+    first_price_precise: "0.0000004113679809846114013590098187297978"
+    note: >-
+      `outcomePrices` is a JSON STRING holding the array, which is itself anchor
+      line 76. The fixture keeps the raw string form the venue sends.
+
+  - file: gamma_market_v2_token_ids.json
+    kind: doc-derived
+    derived_from: tests/venues/polymarket/fixtures/gamma_markets_200.json
+    derived_path: >-
+      [0].clobTokenIds, re-shaped from the v1 JSON string to the v2 array
+    anchor_fact: >-
+      v2 identity uses `positionIds` instead of the v1 `clobTokenIds` JSON
+      string, both can be populated, and presence alone proves nothing about
+      which identity a market uses.
+    anchor_lines: [79, 76, 78]
+    tests:
+      - tests/contracts/test_market.py
+    note: >-
+      doc-derived, not recorded: no v2 capture exists in this repo. The ids are
+      the real v1 capture's `clobTokenIds` pair (index 0 = YES) re-shaped as the
+      v2 array, so the v1/v2 equivalence test compares real values. The shape is
+      documented; the array encoding is not observed.
+
+  # --- doc-derived: reconstructed from a documented fact ---------------------
+
+  - file: gamma_resolution_69_sentinel.json
+    kind: doc-derived
+    anchor_fact: >-
+      Polymarket reports payouts in micro-USDC and uses 69 as the UNSET sentinel
+      in `proposed_price`; 69 is not a price and must decode to None, because
+      $0.000069 downstream would price as an almost-free leg.
+    anchor_lines: [92, 93, 316]
+    tests:
+      - tests/contracts/test_records.py
+    note: >-
+      No captured data-api/v2/resolutions body exists in this repo; both venue
+      captures lack `payouts` and `proposed_price`. The condition id is a
+      placeholder and identifies nothing. The `provenance` key inside the file
+      is added by the fixture, not sent by the venue.
+
+  - file: kalshi_orderbook_bids_only.json
+    kind: doc-derived
+    anchor_fact: >-
+      A Kalshi book carries BID ladders on both sides in ascending order, so the
+      best bid is the LAST element and element [0] is the worst; no ask is
+      published, so ask_yes is derived as 1 - best_no_bid.
+    anchor_lines: [46, 48, 44]
+    tests:
+      - tests/contracts/test_book.py
+    note: >-
+      Prices are integer micros, not the venue's fixed-point dollar strings:
+      yes [[100000, 100], [450000, 250]], no [[150000, 300], [300000, 100]].
+      Not crossed: best_yes_bid 450000 plus
+      best_no_bid 300000 is 750000, so the derived ask_yes 700000 sits above the
+      bid. The ascending-bids fact is line 46 (Kalshi); lines 81-82 are the
+      Polymarket book facts and would hide which venue an adapter change breaks.
+
+  - file: kalshi_orderbook_empty_side.json
+    kind: doc-derived
+    anchor_fact: >-
+      An absent side yields best_bid=None, status=INCOMPLETE and reason
+      MISSING_SIDE, never 0, because a zero bid prices as a free leg and
+      fabricates an edge.
+    anchor_lines: [565, 48, 51]
+    tests:
+      - tests/contracts/test_book.py
+    note: >-
+      Uses the present-but-empty form (`"yes": []`). Kalshi expresses an absent
+      side two ways: the WS snapshot OMITS the key (line 51) while an unknown
+      ticker returns 200 with empty arrays (line 48). The omitted-key variant
+      is NOT covered here; collapsing the two needs the Phase 6/7 adapter.
+
+  - file: kalshi_orderbook_crossed.json
+    kind: doc-derived
+    anchor_fact: >-
+      A crossed book has a best bid that reaches or exceeds the best ask, which
+      for a bid-only venue shows up as best_yes_bid + best_no_bid > 1_000_000,
+      and it must be flagged so L1 through L4 all refuse as CROSSED_BOOK.
+    anchor_lines: [46, 48, 318, 565]
+    tests:
+      - tests/contracts/test_book.py
+    note: >-
+      yes best 600000 plus no best 600000 is 1200000, i.e. 200000 micros of
+      impossible price. The file stores only the two bid ladders the venue
+      publishes; the ask the test uses is derived at 400000, so no ask ladder
+      may be read out of these bytes. `depth: 3` is the request parameter
+      (line 49 caps depth at 100), not a response field.
+
+# Two gradients this file records and cannot fix:
+#   1. every kalshi_*.json above proves a contract in micros, not Kalshi's
+#      fixed-point dollar strings, so a Phase 6 adapter is still unproven;
+#   2. no recorded Polymarket CLOB /book, /prices-history, or
+#      data-api/v2/resolutions body exists, so the four doc-derived entries
+#      assert shapes nothing observed.

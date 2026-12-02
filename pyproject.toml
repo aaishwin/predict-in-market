@@ -27,6 +27,7 @@ dev = [
     { include-group = "types" },
 ]
 test = [
+    "hypothesis>=6.120",
     "pytest>=8.3",
 ]
 lint = [

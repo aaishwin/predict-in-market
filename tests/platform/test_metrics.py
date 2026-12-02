@@ -9,8 +9,6 @@ it in-process would import `pme.platform.metrics` first and register the metrics
 test, which is exactly the mistake that hides an unregistered registry.
 """
 
-
-
 import functools
 import inspect
 import os

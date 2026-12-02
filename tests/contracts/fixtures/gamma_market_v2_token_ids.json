@@ -1,0 +1,14 @@
+{
+  "provenance": {
+    "kind": "doc-derived",
+    "anchor_line": 79,
+    "fact": "v2 identity uses `positionIds` (or a canonical tokens mapping) instead of the v1 `clobTokenIds` JSON string; both can be populated and presence proves nothing",
+    "derived_from": "tests/venues/polymarket/fixtures/gamma_markets_200.json",
+    "derived_by": "uv run python -c \"import json;print(json.load(open('tests/venues/polymarket/fixtures/gamma_markets_200.json'))[0]['clobTokenIds'])\"",
+    "note": "No v2 capture exists in this repo. The ids below are the real v1 capture's clobTokenIds pair (index 0 = YES) re-shaped as the v2 array, so the v1/v2 equivalence test compares real values."
+  },
+  "positionIds": [
+    "32338220190071351435772801779725302244575775216413325951443816017994629993401",
+    "25659310674993675562345759665114759892400026242514633218387667107987341231962"
+  ]
+}

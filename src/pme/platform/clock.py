@@ -1,7 +1,5 @@
 """Injectable time, because a D-07 age gate tested against `time.time()` proves nothing."""
 
-
-
 import time
 from dataclasses import dataclass
 from typing import Protocol

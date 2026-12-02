@@ -1,0 +1,20 @@
+{
+  "provenance": {
+    "kind": "doc-derived",
+    "fact": "Polymarket's resolution body reports payouts in MICRO-USDC and uses 69 as the UNSET sentinel in proposed_price: 69 is not a price, it means 'no price proposed'. It must decode to None, because $0.000069 downstream would price as an almost-free leg. A payout pair that is not equal across the two outcomes is a split-or-worse resolution, and symmetric_payout is a stored fact derived from those payouts, never assumed.",
+    "source": "anchor line 92",
+    "also_encodes": [
+      "anchor line 93 - a market can resolve 50-50, and 69 is the UNSET sentinel in the same body",
+      "anchor line 316 - symmetric_payout is a stored fact, not an inference; a pair whose legs resolved differently is barred from AUTO"
+    ],
+    "no_capture_in_repo": "No captured data-api/v2/resolutions body exists in this repository. tests/venues/polymarket/fixtures/ holds two real captures (gamma_markets_200.json, gamma_events_200.json) and both lack a `payouts` key and a `proposed_price` key; their only resolution field is umaResolutionStatuses, which is the JSON string \"[]\" in both. tests/venues/polymarket/fixtures/_provenance.yaml lists 'Polymarket Data /v2/resolutions, 200' under `missing` for exactly this reason. So these bytes are reconstructed from the documented facts and prove nothing about the real key names or field types.",
+    "condition_is_synthetic": "The condition id below is a placeholder, not a real Polymarket condition. The only real condition id in the repo is gamma_events_200.json markets[0].conditionId = 0x064d33e3f5703792aafa92bfb0ee10e08f461b1b34c02c1f02671892ede1609a, and attaching invented payouts to that id would claim a fact about a specific live market that nothing observed. Do not treat the id here as an identifier of anything.",
+    "units": "payouts are micro-USDC per share: 0, 500000 or 1000000 for a binary market.",
+    "added_by_fixture": "The `provenance` key is added by this fixture and is not part of any venue body."
+  },
+  "condition": "0x0000000000000000000000000000000000000000000000000000000000000001",
+  "status": "resolved",
+  "payouts": [1000000, 0],
+  "proposed_price": 69,
+  "symmetric_payout_observed": false
+}

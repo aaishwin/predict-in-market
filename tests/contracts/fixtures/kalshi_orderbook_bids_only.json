@@ -1,0 +1,23 @@
+{
+  "provenance": {
+    "kind": "doc-derived",
+    "fact": "A Kalshi order book carries BID ladders on both sides (yes and no), each ordered ascending, so the best (highest) bid is the LAST element and reading element [0] returns the worst bid. No ask is ever published: anchor line 48 gives the only rule that produces one, ask_yes = 1 - best_no_bid.",
+    "source": "anchor line 46",
+    "also_encodes": [
+      "anchor line 48 - asks are derived ask_yes = 1 - best_no_bid ; an unknown ticker returns 200 with empty arrays",
+      "anchor line 51 - the WS snapshot OMITS an empty side entirely"
+    ],
+    "why_not_line_81": "The brief for this fixture cited anchor lines 81-82 for the ascending-bids ordering. Lines 81-82 are the POLYMARKET book facts (bids ascending, asks descending, both best last). The Kalshi ordering fact is line 46. The two venues happen to agree that the best bid is last, but citing the Polymarket lines for a Kalshi shape would hide which venue a future adapter change breaks.",
+    "real_wire_shape": "Anchor line 47 records the real body as {\"orderbook_fp\":{\"yes_dollars\":[[\"0.42\",\"13.00\"]],\"no_dollars\":[...]}}, with fixed-point DOLLAR STRINGS and _fp counts (anchor line 44). This fixture deliberately departs from that: it uses the {\"orderbook\": {\"yes\": [[100000, 100]]}} shape with integer micros. It therefore proves the ORDERING contract only, and proves nothing about Kalshi's key names, string encoding or 2 dp count granularity. A test that parses the real body needs an adapter and a captured payload, neither of which exists.",
+    "no_capture_in_repo": "There is no captured Kalshi HTTP response anywhere in this repository. tests/venues/polymarket/fixtures/_provenance.yaml lists 'Kalshi order book, 200, depth=3' under `missing`. These bytes are reconstructed from the documented ordering fact, not recorded from the wire.",
+    "units": "Prices are integer MICROS (0..1000000), the canonical price_micros unit (anchor line 977), so the ordering arithmetic stays in one unit. Converting the documented dollar strings to micros is parse_price_micros's job (anchor lines 126-128), not this fixture's.",
+    "self_consistency": "best_yes_bid 450000 + best_no_bid 300000 = 750000 < 1000000, so the derived ask_yes (700000) sits above the best bid and the book is NOT crossed. The brief's own example numbers (yes best 450000, no best 600000) sum to 1050000 and are already crossed, so they cannot serve as the ordinary-book case; that case is kalshi_orderbook_crossed.json.",
+    "depth": "depth=3 is the request parameter recorded with the fixture (anchor line 49 caps depth at 100), not a response field.",
+    "added_by_fixture": "The `provenance` key is added by this fixture and is not part of any venue body."
+  },
+  "orderbook": {
+    "yes": [[100000, 100], [450000, 250]],
+    "no": [[150000, 300], [300000, 100]]
+  },
+  "depth": 3
+}

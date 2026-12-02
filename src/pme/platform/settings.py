@@ -7,15 +7,16 @@ Fail-closed fields carry no default: `CONFLATION_INTERVAL_MS_KALSHI`,
 by anchor line 530, so its default is declared rather than required.
 """
 
-
-
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-QtyBasis = Literal["contract", "share", "notional"]
+# Canonical counterpart lives in `pme.contracts.enums.QtyBasis`; the sibling rule in
+# `.importlinter` forbids `platform` importing `contracts`, so the `Literal` is declared
+# twice and `tests/contracts/test_enums.py` asserts the two agree.
+QtyBasis = Literal["contract", "share", "notional_micros"]
 
 
 class Settings(BaseSettings):

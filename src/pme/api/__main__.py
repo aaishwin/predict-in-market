@@ -5,8 +5,6 @@ Phase 2's "done when" needs a service that starts and logs JSON. uvicorn's own
 `configure_logging` installed instead of being re-formatted by uvicorn's default.
 """
 
-
-
 import uvicorn
 
 from pme.platform.logging import configure_logging

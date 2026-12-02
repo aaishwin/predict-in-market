@@ -13,8 +13,6 @@ so a caller that interpolates header material into a message
 a field, never as a formatted string.
 """
 
-
-
 import logging
 import sys
 from collections.abc import MutableMapping

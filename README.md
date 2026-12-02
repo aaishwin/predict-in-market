@@ -54,8 +54,9 @@ does any matched pair hold a positive edge for more than ten minutes?" with a
 pre-registered rule. Build it first; the streaming pipeline is only worth building if
 it says PROCEED.
 
-Phases 1 and 2 are done. Nothing reaches a database until Phase 4's migrations apply,
-so that schema is the first thing to prove.
+Phases 1, 2 and 3 are done. `pme.contracts` is the typed vocabulary every later module
+imports. Nothing reaches a database until Phase 4's migrations apply, so that schema is
+the first thing to prove.
 
 ## Open decisions before execution
 
@@ -67,7 +68,7 @@ before Phase 29 freezes the API.
 ## Conventions
 
 - Money is integer micros. Never float. `price_micros` is 0…1_000_000.
-- Every quantity carries a `qty_basis`: contract, share, or notional.
+- Every quantity carries a `qty_basis`: contract, share, or notional_micros.
 - A rung is a number or `NOT_COMPUTED` with a reason. An unknown cost is never zero.
 - A number without a timestamp is a bug.
 
@@ -99,8 +100,30 @@ before Phase 29 freezes the API.
   proven by the `infra` job in `.github/workflows/ci.yml`.
 
 - `pricing` arithmetic purity (no `float`, no `Fraction` for fee division, per D-02) is
-  not expressible in import-linter; the AST test belongs to Phase 3, when the module has
-  a body.
+  not expressible in import-linter. It is an AST scan in
+  `tests/architecture/test_no_float_in_money_paths.py`, which covers
+  `src/pme/contracts/**` and `src/pme/pricing/**`.
+
+- `hypothesis` joined the `test` dependency group for Phase 3's property suites (anchor
+  line 566). It is the only dependency Phase 3 added.
+
+- `claim_hash` lives in `pme.contracts.market`, not in `pme.store`, which is where
+  Phase 17's file list puts it. `pme.normalize` (phase 10) must hash a claim without
+  importing `store`, and `store` is a sibling of `venues` in the layer contract. Phase 17
+  keeps the SCD2 semantics and calls this function.
+
+- `QtyBasis` is declared twice: `pme.contracts.enums.QtyBasis` is canonical and
+  `pme.platform.settings.QtyBasis` keeps its own `Literal`, because the layer contract
+  makes `contracts` and `platform` independent siblings that may not import each other.
+  `tests/contracts/test_enums.py` asserts the two declarations agree in both directions.
+
+- Kalshi fixtures under `tests/contracts/fixtures/` are `kind: doc-derived` until Phase 6:
+  no Kalshi capture exists in this repo, so each fixture encodes one anchor fact and says
+  so in `_provenance.yaml`. Phase 6 and 7 replace them with recorded 200 bodies.
+
+- The shipped Phase 2 code spelled the third basis `notional`; anchor lines 126 and 237
+  spell it `notional_micros`. The anchor wins, so `settings.py`, `.env.example` and
+  `README.md` were corrected with no behaviour change.
 
 - The dev bronze bucket has no object lock or versioning enabled. SeaweedFS supports
   both, and anchor line 442 requires them on the bronze prefix; it is a bucket setting,

@@ -1,0 +1,24 @@
+{
+  "provenance": {
+    "kind": "doc-derived",
+    "fact": "A crossed book has a best bid that reaches or exceeds the best ask. Kalshi publishes only bid ladders, so the crossing shows up as best_yes_bid + best_no_bid > 1000000, because ask_yes = 1000000 - best_no_bid. Here 600000 + 600000 = 1200000, which is 200000 micros of impossible price on one binary market.",
+    "source": "anchor line 46",
+    "also_encodes": [
+      "anchor line 48 - ask_yes = 1 - best_no_bid is the only way Kalshi produces an ask, so the crossing is only visible through the derivation",
+      "anchor line 318 - a crossed book is a row-level guard: it invalidates L1 through L4 equally, not one rung",
+      "anchor line 565 - a crossed book is flagged"
+    ],
+    "why_not_line_81": "Lines 81-82 are the Polymarket book facts. The Kalshi bid-ladder fact is line 46.",
+    "real_wire_shape": "Anchor line 47 gives the real body as {\"orderbook_fp\":{\"yes_dollars\":[[\"0.60\",\"2.50\"]],\"no_dollars\":[...]}} with fixed-point dollar strings. This fixture uses the {\"orderbook\": {\"yes\": [[100000, 100]]}} shape with integer micros, so it proves the crossing CONTRACT only, not Kalshi's wire encoding.",
+    "no_capture_in_repo": "No captured Kalshi response exists in this repository; tests/venues/polymarket/fixtures/_provenance.yaml records the Kalshi order book under `missing`. These bytes are reconstructed from the documented facts.",
+    "units": "Prices are integer MICROS (0..1000000), the canonical price_micros unit.",
+    "derivation": "The fixture stores only the two bid ladders the venue publishes. The ask side the test uses is derived at 1000000 - best_no_bid = 400000, so the bid (600000) strictly exceeds it. The fixture must not be read as if it published an ask ladder.",
+    "depth": "depth=3 is the request parameter recorded with the fixture, not a response field.",
+    "added_by_fixture": "The `provenance` key is added by this fixture and is not part of any venue body."
+  },
+  "orderbook": {
+    "yes": [[100000, 100], [600000, 250]],
+    "no": [[150000, 300], [600000, 100]]
+  },
+  "depth": 3
+}

@@ -6,8 +6,6 @@ leaves `sys.modules` poisoned, and a `.env` in the repo root must not be able to
 satisfy a field the child is meant to be missing.
 """
 
-
-
 import pathlib
 import subprocess
 import sys

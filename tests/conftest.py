@@ -11,8 +11,6 @@ still fails the import of `pme.platform.settings`, which
 environment, or the settings tests could never observe a bad one.
 """
 
-
-
 import os
 import socket
 

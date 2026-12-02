@@ -1,0 +1,6 @@
+{
+  "source": "tests/venues/polymarket/fixtures/gamma_events_200.json",
+  "path": "[0].markets[0].outcomePrices",
+  "note": "real captured bytes; the first price is positive and below half a micro",
+  "outcomePrices": "[\"0.0000004113679809846114013590098187297978\", \"0.9999995886320190153885986409901813\"]"
+}

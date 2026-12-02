@@ -1,0 +1,23 @@
+{
+  "provenance": {
+    "kind": "doc-derived",
+    "fact": "An absent side yields best_bid=None, status=INCOMPLETE and reason=MISSING_SIDE, never 0. A zero bid would price as a free leg and fabricate an edge (anchor line 565).",
+    "source": "anchor line 565",
+    "also_encodes": [
+      "anchor line 48 - an unknown ticker returns 200 with empty arrays, so an empty ladder is a normal response and not an error",
+      "anchor line 46 - the surviving `no` ladder is a bid ladder in ascending order, best last"
+    ],
+    "encoding_variants": "Kalshi expresses an absent side two ways. Anchor line 51 says the WS snapshot OMITS the key entirely; anchor line 48 says an unknown ticker returns 200 with empty arrays. This fixture uses the present-but-empty form (\"yes\": []) because it keeps the payload a single JSON object with a fixed key set. The omitted-key variant is NOT covered here: collapsing the two encodings needs the phase-6/7 adapter that reads the payload, and that adapter does not exist yet.",
+    "real_wire_shape": "Anchor line 47 gives the real body as {\"orderbook_fp\":{\"yes_dollars\":[...],\"no_dollars\":[...]}} with fixed-point dollar strings (anchor line 44). This fixture uses the {\"orderbook\": {\"yes\": [[100000, 100]]}} shape with integer micros, so it proves the absent-side CONTRACT only, not Kalshi's wire encoding.",
+    "no_capture_in_repo": "No captured Kalshi response exists in this repository; tests/venues/polymarket/fixtures/_provenance.yaml records 'Kalshi order book, 200, depth=3' and 'one variant with an empty side omitted entirely' under `missing`. These bytes are reconstructed from the documented facts.",
+    "units": "Prices are integer MICROS (0..1000000), the canonical price_micros unit. The live endpoint quotes fixed-point dollar strings.",
+    "self_consistency": "The empty side is the yes BID ladder, so best_bid is None while the ask derived from the surviving no bids (1000000 - 300000 = 700000) is still priced. That isolates 'bid side missing' from 'everything missing', which is the case where a MISSING_SIDE reason would be indistinguishable from NO_BOOK.",
+    "depth": "depth=3 is the request parameter recorded with the fixture, not a response field.",
+    "added_by_fixture": "The `provenance` key is added by this fixture and is not part of any venue body."
+  },
+  "orderbook": {
+    "yes": [],
+    "no": [[150000, 300], [300000, 100]]
+  },
+  "depth": 3
+}

@@ -7,8 +7,6 @@ host where the containers *are* up, so a developer running the full stack does n
 false red from a test whose subject is the absent case.
 """
 
-
-
 import socket
 
 import pytest

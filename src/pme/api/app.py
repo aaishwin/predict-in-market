@@ -17,8 +17,6 @@ Importing `pme.platform.metrics` is what registers the SLO families: a scrape of
 process before that import would expose only the interpreter defaults.
 """
 
-
-
 import time
 
 import redis
@@ -74,7 +72,6 @@ def readyz(response: Response) -> dict[str, str]:
         redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1).ping()
     except Exception:  # same contract as above
         unreachable.append("redis")
-
 
     if unreachable:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

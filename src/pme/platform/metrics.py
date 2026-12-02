@@ -4,8 +4,6 @@ A metric is declared here only because an SLO rule in `deploy/alerts.yml` or a p
 reads it. Adding a metric with neither is the thing the anchor forbids.
 """
 
-
-
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 ws_reconnects_total = Counter("ws_reconnects_total", "Websocket reconnects", ["venue"])

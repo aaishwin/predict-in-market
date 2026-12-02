@@ -6,8 +6,6 @@ test can prove the attempt cap, the jitter spread and the header handling withou
 sleeping.
 """
 
-
-
 import math
 import random
 from dataclasses import dataclass
@@ -52,7 +50,7 @@ class RetryPolicy:
             raise ValueError("attempt is 1-based")
         if retry_after_s:
             return retry_after_s
-        ceiling:float = min(self.max_delay_s, self.base_delay_s * 2 ** (attempt - 1))
+        ceiling: float = min(self.max_delay_s, self.base_delay_s * 2 ** (attempt - 1))
         return random.uniform(0.0, ceiling)
 
     def schedule(
@@ -65,6 +63,6 @@ class RetryPolicy:
             if retry_after_s:
                 delays.append(retry_after_s)
                 continue
-            ceiling:float = min(self.max_delay_s, self.base_delay_s * 2 ** (attempt - 1))
+            ceiling: float = min(self.max_delay_s, self.base_delay_s * 2 ** (attempt - 1))
             delays.append(source.uniform(0.0, ceiling))
         return delays
