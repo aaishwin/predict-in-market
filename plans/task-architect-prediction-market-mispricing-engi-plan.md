@@ -20,8 +20,9 @@ M4 Verified cross-platform matching  P23        >= 60 declared-equivalent pairs 
                                                  (names self-asserted behind one shared token)
 M5 First mispricing detection        P25        >= 10 pairs produce a numeric L3 at some clip; every reason code
                                                  reachable by a test; no rung value without a rung status
-M6 Historical backtesting            P27        replay of a captured window reproduces stored ladders
-                                                 byte-identically; a deliberately holed window FAILS
+M6 Historical backtesting            P27        replay of a captured window reproduces stored ladders:
+                                                 identical integer value-tuple hash and a row set that
+                                                 matches on state_hash; a deliberately holed window FAILS
 M7 Functional dashboard              P30        four routes; a stale book shows UNQUANTIFIED plus its reason,
                                                  produced by the WS-freeze drill rather than a seeded row
 M8 Complete paper trading            P28        fills with reject reasons, fees and P&L from captured books,
@@ -133,7 +134,7 @@ Worst case is ~15k active markets at 1 snapshot/s, two sides, ~20 levels: 6×10�
 
 Postgres keeps `book_head` (one upserted row per market), `book_snapshot_index` (pointer, hash, top of book), and `edge_ladder` (small). Depth goes to Parquet.
 
-`book_snapshot_index` is written **once per keyframe, not once per frame**. At 15k markets and one keyframe per 60 s that is 250 rows/s, 2.2×10⁷/day, 1.9×10⁹ over a 90-day window. At frame cadence it would be 1.3×10⁹/day — 60× more — so the rate is a decision, and keyframe cadence is the rate this plan assumes.
+`book_snapshot_index` is written **once per keyframe, not once per frame**. The keyframe interval is per venue and is `max(60 s, n_markets / (0.8 × keyframe_limit))`, because a 60 s sweep is a 250 req/s demand that only one of the two venues can serve. Kalshi takes batch `/markets/orderbooks` at ≤100 tickers, so 15k markets is 150 requests per sweep and 60 s holds. Polymarket has single-book GETs at 1,500/10 s — 150/s, 120/s at the plan's own 80% ceiling — so 15,000/120 is ~125 s, and the real sweep there is ~125 s, not 60. At that interval Polymarket writes ~120 rows/s: 1.04×10⁷/day, 9.4×10⁸ over a 90-day window, against the 250 rows/s and 2.2×10⁷/day the same market count would cost at a forced 60 s. At frame cadence either venue is 1.3×10⁹/day — 60× more — so the rate is a decision, and keyframe cadence is the rate this plan assumes. POST `/books` batches are the lever if 125 s proves too slow for the ladder's freshness SLO.
 
 `raw_segment` is one row per flushed file, not per frame. Changing either choice later means rewriting a partitioned table and its partition key while capture must keep running.
 
@@ -143,7 +144,7 @@ Neither venue publishes historical L2 depth. A snapshot we captured is the only 
 
 - capture starts at P12/P13, before matching, fees or the API, and the user confirmed it **starts now** (2026-12-01) rather than waiting for verified matching; depth history cannot be backfilled, so every day of delay is a day missing from every future backtest;
 - capture writes bronze first and survives a Postgres or Redis outage;
-- capture emits a keyframe per subscribed market every 60 s, taken from an **independent REST re-fetch** rather than from the capture's own accumulated state, so a lost frame is repaired as well as a lagging consumer.
+- capture emits a keyframe per subscribed market at D-03's per-venue interval — 60 s where the venue can serve the sweep, its computed interval where it cannot — taken from an **independent REST re-fetch** rather than from the capture's own accumulated state, so a lost frame is repaired as well as a lagging consumer.
 
 P11 runs a REST-only vertical slice so the thesis is tested before any streaming code exists.
 
@@ -169,7 +170,7 @@ Crossed books, missing sides, sequence gaps, resyncs and clock regressions are f
 
 ### D-08 Stability comes from repair, not from replay
 
-Redis Streams with `XTRIM ... ACKED`, because the default `KEEPREF` deletes entries a lagging consumer has not read and leaves dangling pending entries. AOF `everysec` plus RDB. The lag gauge reports `XPENDING` age, not count. The 60 s keyframe is the repair mechanism, and Redis is never the system of record: bronze is.
+Redis Streams trimmed by `MAXLEN ~` under the `ACKED` entry-reference policy. These are two orthogonal settings and neither substitutes for the other: `MAXLEN` says how much to keep, `ACKED` says which entries a trim may delete, and the default `KEEPREF` deletes entries a lagging consumer has not read while leaving its pending entries dangling. `ACKED` exists only from Redis 8.2, and `MAXLEN ~` under `ACKED` trimmed nothing at all until **8.2.7**, so the floor is 8.2.7 and not "Redis 8". `MINID ~` is not the safer form: its propagation fix is unreleased and its retention behaviour without a consumer group is documented to differ from the same command with one. AOF `everysec` plus RDB. The lag gauge reports `XPENDING` age, not count. The keyframe is the repair mechanism, and Redis is never the system of record: bronze is.
 
 ### D-09 Stack deviations, all settled
 
@@ -191,8 +192,87 @@ TimescaleDB             Current release splits into a TSL          Native RANGE 
                         Apache-2 edition.                          Dagster partition op. No pg_partman.
 Polars as the stream    Polars 2.x is a batched engine; collect()  Live book state is a plain Python state
                         defaults to streaming, does not guarantee  machine. Polars does micro-batch
-                        row order, and it is not a stateful        aggregation and all backtests, always
-                        stream processor.                          with maintain_order=True.
+                        row order, and it is not a stateful        aggregation and all backtests, with
+                        stream processor.                          maintain_order=True on group_by, unique,
+                                                                   join and sort only. Never on collect(),
+                                                                   where the parameter does not exist, and
+                                                                   never on group_by in a path that must
+                                                                   stream.
+Object store client     obstore <0.13, behind bronze/writer.py     Rust S3 client; path-style addressing is its
+                                                                   default, which is what S3_ENDPOINT_URL
+                                                                   needs, and it carries no botocore chain.
+                                                                   Pre-1.0, so boto3 is the pinned fallback.
+                                                                   P5's boto3-based single-part ChecksumSHA256
+                                                                   / BadDigest task and its test are rewritten
+                                                                   against it: that proof does not carry over.
+httpx (test group)      httpx is runtime, not test-only            One AsyncClient per process with connection
+                                                                   pooling, follow_redirects=False, and a
+                                                                   streamed response-size cap. httpx2 is the
+                                                                   escape hatch, trigger: an unpatched CVE in
+                                                                   httpx, or a need for its built-in WS client.
+Snapshot tests          syrupy, not a hand-rolled baseline mode    Supplies the one property the testing section
+                                                                   was going to hand-roll: a missing snapshot
+                                                                   fails the suite unless --snapshot-update is
+                                                                   passed. It has no --ci flag, because the
+                                                                   default is already the CI behaviour.
+Python floor            requires-python >=3.12                     stdlib itertools.batched covers the
+                                                                   100-ticker and POST-batch chunking with no
+                                                                   dependency. The cost is stated, not hidden:
+                                                                   ruff target-version, mypy python_version and
+                                                                   .python-version all say 3.11 today and move
+                                                                   with it, and each one is a place the floor
+                                                                   can drift back.
+pyarrow                 a NEW dependency, and named as one          Not a Polars requirement: Polars writes
+                                                                   Parquet natively with use_pyarrow=False by
+                                                                   default, and LazyFrame.sink_parquet streams
+                                                                   with bounded memory. sink_parquet is the
+                                                                   first choice for the bronze writer; pyarrow
+                                                                   is added only if sink_parquet cannot express
+                                                                   the buffer-rotation flush.
+Shared rate budget      limits over Redis, at P24 (not v1)         New trigger, written because no existing one
+                                                                   names this: a second process spending the
+                                                                   same Kalshi budget concurrently. The ops
+                                                                   escalation trigger is a p99 inter-frame gap
+                                                                   or a Postgres connection budget, and neither
+                                                                   of those is a venue rate budget.
+pg_partman              implements create/detach/drop/ANALYZE      Rejected. store/partitions.py already
+                        plus maintenance, in an extension          implements and tests all four; the extension
+                                                                   adds a PGDG apt layer, a maintenance role and
+                                                                   part_config sync, and p_analyze defaults
+                                                                   false and fires only on child creation, so it
+                                                                   does not replace the nightly parent ANALYZE.
+                                                                   Free addition: a pipeline_check counting rows
+                                                                   in a default partition, which is the failure
+                                                                   mode child-creation races produce.
+sortedcontainers        dormant since 2021-05-16                 Rejected. At Kalshi's <=100 levels a
+                                                                   dict price->size plus a bisect-maintained
+                                                                   price list is faster and is ~40 testable
+                                                                   lines.
+Small iterator libs     more_itertools, boltons, funcy,           Rejected: they overlap each other, and
+                        cytoolz                                    stdlib covers the one real shape once the
+                                                                   floor is 3.12.
+Fast JSON/schema        orjson, msgspec                           Rejected: neither deletes code. Pydantic v2
+                                                                   is not the bottleneck at discovery cadence,
+                                                                   and bronze writes raw bytes without parsing
+                                                                   them.
+State machines          transitions, python-statemachine           Rejected: "a total function over the gate
+                                                                   set" is a dict plus an exhaustiveness test,
+                                                                   and a library makes it less testable than
+                                                                   the dict is.
+Retry and rate limits   tenacity, stamina, aiolimiter,            Rejected: platform/retry.py already encodes
+                        pyrate-limiter                             what none of them models (Kalshi 429s carry
+                                                                   no Retry-After; a venue Retry-After is
+                                                                   honoured above max_delay yet clamped at
+                                                                   300 s), and the limiters are per-process,
+                                                                   which is the wrong scope for an account-wide
+                                                                   budget.
+HTTP cache              hishel, or any HTTP cache                 Anti-requirement: caching contradicts D-07's
+                                                                   venue-timestamp age rule.
+Fuzzy matching          rapidfuzz                                 Deferred with a trigger: only if the 150-pair
+                                                                   golden set shows recall short AND the misses
+                                                                   are spelling-only subject variants.
+                                                                   Candidate blocking stays exact
+                                                                   fingerprinting.
 ```
 
 Everything else in the proposed stack stays: Python, FastAPI, asyncio, Pydantic v2, Next.js/React/TypeScript, PostgreSQL, Redis Streams, S3-compatible storage, Polars, Dagster, Docker Compose, Prometheus, Grafana. Four additions fill gaps nothing else owns: Alembic for DDL, `pydantic-settings` for config, DuckDB for lake SQL, and OpenTelemetry instrumentation from P2 — retrofitting trace context through a websocket hop is the painful version.
@@ -220,24 +300,71 @@ market_link                           upsert      uniq (a_market_id, b_market_id
 match_evidence                        append      uniq (a_version, b_version, scorer_version)    -
 match_decision                        append      uniq (pair_id, decision_seq) ; current = max(decision_seq)  -
 fee_spec                              append      uniq (venue, spec_hash) ; one live version     -
-edge_ladder                           append      uniq (pair, direction, clip_micros, clip_basis, realization, fee_spec_version, snapshot_a, snapshot_b, dt)  dt
-opportunity                           upsert      (opportunity_id) ; uniq (pair, direction) WHERE state IN ('detected','qualified')  -
+edge_ladder                           append      uniq (pair_id, direction, clip_micros, clip_basis, realization, fee_spec_version, state_hash, dt)  dt
+opportunity                           upsert      ON CONFLICT (pair_id, direction) WHERE state IN ('DETECTED','QUALIFIED') DO UPDATE  -
 opportunity_event                     append      uniq (opportunity_event_id, dt)                dt
 paper_fill                            append      uniq (run_id, ladder_id, leg, dt)              dt
 backtest_run                          upsert      (run_id)                                       -
 idempotency_key                       upsert      (scope, key) + request_hash                    -
-pipeline_check                        append      uniq (check_name, partition)                   -
+pipeline_check                        append      uniq (check_name, partition_key, observed_at_ms)  -
 
 KEYS AND COLUMNS THAT ARE NOT OPTIONAL
   * Every UNIQUE on a dt-partitioned table includes dt. Postgres rejects a unique constraint
     that omits the partition key, so all seven tables above carry dt in the key. Idempotency
     becomes per-day, which is what the partition already means.
+  * dt is the **snapshot's** date, derived from the same timestamp that names snapshot_a, not
+    the date the row was computed. The same rule covers edge_ladder, opportunity_event and
+    paper_fill: replaying the same snapshot pair lands in the same partition and collides on
+    the same key, which is what makes M6 a comparison rather than an insertion. Any other
+    reading turns a replayed window into a rewrite of yesterday.
   * CREATE EXTENSION IF NOT EXISTS btree_gist in migration 0001. market_version's
     EXCLUDE USING gist (market_id WITH =, valid WITH &&) does not exist without it.
   * qty_basis in {contract, share, notional_micros} on every quantity-bearing column:
-    edge_ladder, opportunity, paper_fill, Clip. A 100-contract Kalshi clip and a 100-share
-    Polymarket clip must not collide on the same arbiter key.
-  * edge_ladder carries clip_micros, clip_basis and realization in {SETTLEMENT, CONVERSION}.
+    opportunity, paper_fill, and `Clip`, which keeps the three-valued basis because a
+    Polymarket order minimum is notional and a `Clip` may describe one. A 100-contract Kalshi
+    clip and a 100-share Polymarket clip must not collide on the same arbiter key.
+  * edge_ladder.clip_basis is a **separate two-valued ClipBasis in {contract, share}**, not a
+    QtyBasis. L1..L4 = clip * 1_000_000 - costs is payout arithmetic valid only for a count
+    basis, and a validator that only asserts rung basis equals clip basis accepts a notional
+    ladder today. QtyBasis stays three-valued because other quantities are notional (a
+    Polymarket order minimum is USDC), and a notional clip is refused at the contract
+    boundary by the ClipBasis validator rather than by a new reason code, since the set is
+    closed. For a binary paying $1 a contract and a share are 1:1, so the two values
+    interoperate with no conversion factor.
+  * edge_ladder's key carries state_hash, sha256 over the five (rung status, rung value)
+    tuples, so "one row per distinct ladder state" is a key rather than the unenforceable
+    sentence "write only when a rung changes". snapshot_a and snapshot_b stay as columns.
+    The engine tick is 1 Hz per (pair, direction) and is stated here because every storage
+    number depends on it: 150 pairs x 2 directions x 1 Hz is 2.6x10^7 evaluations a day,
+    which is a ceiling on rows and not an estimate of them. At a 1% state-change rate the
+    table takes 2.6x10^5 rows/day, 2.3x10^7 over the 90-day retention, ~4.6 GB; at the
+    ceiling, where every tick is a distinct state, it is 2.6x10^7/day and 460 GB. P25
+    measures the rate; the key is what bounds it either way.
+  * edge_ladder carries, **per leg** (suffix _a and _b), its own inputs as at pricing:
+    venue, best_bid_micros, best_ask_micros, cost_at_clip_micros, depth_at_clip,
+    book_status, book_source in {KEYFRAME, DELTA}, age_ms, age_basis in {VENUE, RECEIVE},
+    qty_basis and settlement_authority. book_head and book_snapshot_index hold the values
+    **now**, and serving those is the current-versus-pricing defect P29 forbids: book_head's
+    age_ms is the age at read time, not the age pricing used.
+  * edge_ladder carries its terms too: clip_micros, realization in {SETTLEMENT,
+    CONVERSION}, fee_spec_version, haircut_spec_version, fill_risk_micros, and
+    haircut_micros NOT NULL CHECK >= 0. haircut_micros is required and may be 0: G5 refuses
+    an *unknown* haircut, so zero is admissible, but the row records the registered zero
+    beside its version rather than leaving it to be inferred from absence.
+  * pipeline_check keys on (check_name, partition_key, observed_at_ms). Two columns admit one
+    row per check per partition, which makes "a run row with counts" and P19's per-refresh
+    lineage row upserts in disguise and destroys run history. Reads take max(observed_at_ms)
+    per check_name, so PipelineBanner's pipeline_status, last_success and lag_seconds keep
+    one unambiguous answer.
+  * pipeline_check.items_expected is the distinct market_id count of the last **complete**
+    keyset walk, recorded as its own row. The venue will not tell you the population: Gamma
+    clamps a page at 100 silently and caps offset at 2000. A self-reported expected count
+    makes the completeness ratio a number over itself, and M2 and M3 gate on that ratio, so
+    where no such baseline row exists completeness is NULL and not 1.0.
+  * pipeline_check carries mode in {LIVE, DELAYED, REPLAY, BACKFILL}, which is what ModeChip
+    reads. Mode is a per-process fact of the running refresh while opportunity is
+    per-pair-per-tick, so a run fact written per opportunity is six orders of magnitude of
+    duplication.
   * match_decision is APPEND-ONLY (decision_seq), because D-05 records human verification
     as an audit trail. A verification is never an update; an undo is a new row naming the
     row it supersedes. Reads take max(decision_seq) per pair. verifier_id is a required,
@@ -252,7 +379,7 @@ INDEXES THAT MATTER   market(venue, status), market_version(claim_hash), outcome
                       book_snapshot_index(venue, market_id, ts_recv_ms DESC),
                       trade(venue, market_id, ts_recv_ms DESC) + BRIN(ts_recv_ms),
                       edge_ladder(pair_id, ts DESC),
-                      opportunity partial WHERE state IN ('detected','qualified'),
+                      opportunity partial WHERE state IN ('DETECTED','QUALIFIED'),
                       book_head partial WHERE status <> 'LIVE'
 
 PARTITION INTERVAL AND RETENTION (interval must be <= retention, or the window cannot be honoured)
@@ -271,11 +398,11 @@ PARTITION INTERVAL AND RETENTION (interval must be <= retention, or the window c
 OBJECT STORE
 s3://pme/bronze/venue=kalshi/channel=orderbook_delta/dt=2026-12-02/hour=05/epoch=.../part-00042.parquet
 s3://pme/bronze/venue=polymarket/channel=book/...
-s3://pme/silver/book/venue=.../dt=.../      depth-walked, ts-sorted, replayable
+s3://pme/silver/book/venue=.../dt=.../hour=.../bucket=.../   depth-walked, (market_id, ts)-sorted, replayable
 s3://pme/gold/ladder/   gold/matches/   gold/backtests/run_id=...
 ```
 
-One writer per file, immutable files, append means a new file, 100–500 MB targets, `ts` first and sorted inside the file so predicate pushdown works. Three choices are expensive to reverse: depth outside Postgres (D-03), `raw_segment` at file granularity, and `ts_exchange_ms` never in a key, because Kalshi's `clock` regresses during maintenance.
+One writer per file, immutable files, append means a new file, 100–500 MB targets, sorted by `(market_id, ts)` inside the file. The sort key is `(market_id, ts)` and not `ts` because Parquet pruning follows row-group statistics, which follow sort order: a globally `ts`-sorted file makes every per-market read — P16's clip walk, P27's replay — scan the whole file. Column position buys nothing; `ts` as column 0 prunes nothing on its own. Three choices are expensive to reverse: depth outside Postgres (D-03), `raw_segment` at file granularity, and `ts_exchange_ms` never in a key, because Kalshi's `clock` regresses during maintenance.
 
 ### Matching methodology
 
@@ -312,7 +439,7 @@ Per direction, per contract: `D1 = buy YES(a) + buy NO(b)`, `D2 = buy NO(a) + bu
 
 Settlement is not guaranteed to agree across venues. Split resolution (`50-50`), a Kalshi `result` of `""`, a voided market, a UMA challenge, and a MECNET fractional settlement each pay one leg and not the other. On `clip = 100` at 0.45 + 0.54 a divergence is a **-$99 loss on a $99 "riskless" basket**, and no haircut can express it: the haircut is a per-market-class scalar while divergence is a per-pair property of the two adjudicators. Two rules follow, and both are required before any L4 is published:
 
-- **G4 `SETTLEMENT_DIVERGENCE`** — a pair prices at `L4` only when both legs share an adjudicator class (`settlement_authority`), recorded per pair. Different adjudicators, a proxied source, or an unresolvable authority yields `NOT_COMPUTED/SETTLEMENT_DIVERGENCE`. `tier=AUTO` alone does not satisfy this gate.
+- **G4 `SETTLEMENT_DIVERGENCE`** — a pair prices at `L4` only when both legs share an adjudicator class (`settlement_authority`), recorded **per leg** as `settlement_authority_a` and `settlement_authority_b` on the `edge_ladder` row. It was recorded nowhere before — not on the row, not in the field list — so the gate had no stored input. Different adjudicators, a proxied source, or an unresolvable authority yields `NOT_COMPUTED/SETTLEMENT_DIVERGENCE`. `tier=AUTO` alone does not satisfy this gate.
 - **`symmetric_payout` is a stored fact, not an inference** — every resolution records its payout per share (0, 0.5 or 1). A pair whose two legs ever resolved to different payouts is barred from `AUTO` permanently, and the bar is recorded on `market_link`.
 
 Row-level guards run **once per row, before any rung is attempted**, and a failure short-circuits the row with its code. They are not per-rung: a crossed or off-grid book invalidates `L1` through `L4` equally.
@@ -338,15 +465,15 @@ kalshi_taker_micros     = ceil( M * 7 * C * p * (1_000_000 - p) / 100_000_000 )
 polymarket_taker_micros = max(10, round_to_10( C * rate * p * (1_000_000 - p) / 1_000_000 ))
 ```
 
-`L0` is a rate in bps. `L1`-`L4` are **totals in micros for the named clip**; divide by `clip` for a per-contract figure. Nothing may be stored or compared across the two scales, and the `edge_ladder` row records both `clip_micros` and `clip_basis`.
+`L0` is a rate in bps. `L1`-`L4` are **totals in micros for the named clip**; divide by `clip` for a per-contract figure. Nothing may be stored or compared across the two scales, and the `edge_ladder` row records both `clip_micros` and `clip_basis`, the latter as `ClipBasis` in {contract, share} rather than the three-valued `QtyBasis`.
 
 `cost_leg(clip)` is the micros actually paid walking that leg's book best-first — the sum of `price x qty` over the levels consumed, in that leg's own `qty_basis`. It is not a VWAP times a clip, because the two legs need not share a basis.
 
-`fill_risk_micros` and `haircut_micros` are **per-contract constants from the fee/risk registry** (P20), versioned alongside `fee_spec_version` and never defaulted to 0. `fill_risk_micros` defaults to `5_000` (half a cent per contract). It must not be a proportion of `L3`: a 20% haircut scales with the opportunity and can never flip `L4`'s sign, so it filters nothing and a marginal edge still reads as arbitrage. A per-contract constant can cross zero, which is the whole point of the rung.
+`fill_risk_micros` and `haircut_micros` are **per-contract constants from the fee/risk registry** (P20), each stored on the row beside its own `*_spec_version` and neither defaulted by the ladder. `haircut_micros` may legitimately be 0 — a zero registered for a market class whose adjudicators agree — but the row records the zero with its version, because G5 refuses an unknown haircut and not a zero one. `fill_risk_micros` defaults to `5_000` (half a cent per contract) and a 0 is rejected. It must not be a proportion of `L3`: a 20% haircut scales with the opportunity and can never flip `L4`'s sign, so it filters nothing and a marginal edge still reads as arbitrage. A per-contract constant can cross zero, which is the whole point of the rung.
 
 `L2` prices both legs at one instant and assumes both fill. That is `realization = SETTLEMENT` and it is the only realization the 2-leg signature supports. A basket needing more than two legs, or one needing a venue conversion, is `realization = CONVERSION` and returns `NOT_COMPUTED/UNKNOWN_CONVERSION_FEE`. Cross-leg *sequencing* risk — leg A filling at the walked price while leg B reprices between the two walks — is not priced by `L2` and is not covered by `fill_risk_micros`; it is reported by `LEG_SEQUENCE_RISK` on the row, and a row carrying it may not be labelled arbitrage even at `L4 > 0`.
 
-`M` comes from the series `fee_multiplier` with event overrides. Kalshi's rounding and rebate alignment step is unverified against real fills (no live trading), so it is a named step behind `fee_spec_version` with a parity fixture; a mismatch invalidates the version rather than silently adjusting. Polymarket `exponent != 1` gives `NOT_COMPUTED/UNKNOWN_FEE_SCHEME`, maker rebates are ignored as the conservative direction, and any direction needing a negRisk conversion gives `NOT_COMPUTED/UNKNOWN_CONVERSION_FEE`.
+`M` comes from the series `fee_multiplier` with event overrides. Kalshi's rounding and rebate alignment step is unverified against real fills (no live trading), so it is a named step behind `fee_spec_version` with a parity fixture; a mismatch invalidates the version rather than silently adjusting. The rounding rule is data on `fee_spec` — `micro_ceiling` or `cent_ceiling` — because it is the only thing standing between `L3` and the sign of a marginal edge. Polymarket `exponent != 1` gives `NOT_COMPUTED/UNKNOWN_FEE_SCHEME`, maker rebates are ignored as the conservative direction, and any direction needing a negRisk conversion gives `NOT_COMPUTED/UNKNOWN_CONVERSION_FEE`.
 
 Worked examples, verified by exact integer arithmetic with `clip = 100`, Kalshi `M = 1`, Polymarket `rate = 0.01`:
 
@@ -361,7 +488,9 @@ B  survives  Kalshi best_no_bid 0.60 -> ask_yes 0.40 ; Poly NO ask 0.55
              L1 = 100 * 50_000 = 5_000_000 u = $5.00 total
              kalshi fee = 1_680_000 u = $1.68 ; poly fee = 247_500 u = $0.2475
              L3 = 5_000_000 - 1_680_000 - 247_500 = 3_072_500 u = $3.07 on $95 of capital
-             L4 = 3_072_500 - 100*5_000 - 0 = 2_572_500 u = $2.57
+             haircut = 0 u, the registered value for this market class under
+                       haircut_spec_version B-v1 - a zero on record, not an unset haircut
+             L4 = 3_072_500 - 100*5_000 - 100*0 = 2_572_500 u = $2.57
 
 C  negRisk   k = 5, buy all five NO at 0.78, clip 100
              cost $390.00 ; payout (k-1)*100 = 400 shares -> $400.00
@@ -373,6 +502,8 @@ C  negRisk   k = 5, buy all five NO at 0.78, clip 100
              basket needs k book views, k fee terms and k snapshot ids; the L1-L4 signature is
              2-leg until realization = CONVERSION is implemented. C is the refusal oracle.
 ```
+
+A and C are computed under the **micro-ceiling** model, so the arithmetic stays checkable. Kalshi ceils to whole cents, so under a cent ceiling A becomes $1.74 (1_740_000 micros) and `L3 = -988_400` rather than `-980_900`, while B is unchanged at $1.68 because `0.07 x 100 x 0.40 x 0.60 = $1.68` is already cent-aligned. The numbers above are not adjusted: they are correct for the stated model, and the difference belongs in `fee_spec`'s rounding rule, which the parity fixture asserts.
 
 Reason codes, each rendered as `UNQUANTIFIED` with the code visible. Twenty-one original codes, plus five added where a failure had no representation:
 
@@ -393,12 +524,14 @@ pagination   undecodable-cursor fixture returns page 1         CursorStalled rai
 book         property tests: best-first after complement,      hypothesis monotonicity assertions
              apply-idempotent, gap on out-of-order delta,
              absent side -> None, crossed flagged and refused (`CROSSED_BOOK`)
-pricing      worked examples A-C, ceil exactness, rung         equality to the micro
-             monotonicity, every reason code reached
+pricing      worked examples A-C, both ceil models, rung        equality to the micro
+             monotonicity, every reason code reached, notional
+             clip refused by ClipBasis
 matcher      150-pair golden set with adversarial cases        precision 1.0 on AUTO
 store        double-insert idempotency, COPY->staging->upsert, row count per key = 1 after replay,
              partition pruning                                 EXPLAIN touches one child
-backtest     replay determinism with maintain_order=True,      3 fixed frame sets, 3 runs, 1 hash
+backtest     replay determinism: integer value-tuple hash,     3 fixed frame sets, 3 runs, 1 hash
+             maintain_order=True on the four ordering ops,
              no-lookahead assertion on the query bound
 api          contract test on the dashboard field list,         response schema diff
              stale book -> 200 with NOT_COMPUTED
@@ -407,7 +540,7 @@ cross-cut    Toxiproxy: 429 without Retry-After, 425, WS       chaos hypotheses 
              PG failover, clock regression
 ```
 
-CI gates on ruff, mypy strict, `import-linter` layers, pytest against a real Postgres and Redis service container, and `--ci` snapshot mode that forbids baseline writes.
+CI gates on ruff, mypy strict, `import-linter` layers, pytest against a real Postgres and Redis service container, and `syrupy` snapshots. The snapshot behaviour is the property that matters and it is the default: a missing snapshot fails the suite unless `--snapshot-update` is passed. There is no `--ci` flag to set, and no hand-rolled baseline mode to maintain.
 
 Metrics per phase, each attached to an SLO or an alert. A metric with neither is deleted rather than emitted:
 
@@ -441,7 +574,11 @@ SPOFs and accepted risk: bronze object store (bounded local disk buffer, sized i
 
 **Backup is a mechanism, not an acronym.** "RPO = last WAL" needs a WAL archive, a schedule and a destination: pgBackRest with continuous WAL archiving to the object store under a separate prefix, a nightly full backup, a 7-day retention, and **bucket versioning plus object-lock** on the bronze prefix so a bad retention run cannot destroy the only irreplaceable artifact. The restore drill is a P2 deliverable, not a P30 drill, and it is not deferrable.
 
-"Bounded disk buffer" and "zero dropped frames" cannot both hold: the bound must be stated in bytes, and when it is reached the writer degrades to an explicit refusal with a drop counter instead of blocking inside the frame handler, which would trip the venue's own Ping/PONG watchdog and kill the socket.
+"Bounded disk buffer" and "zero dropped frames" cannot both hold: the bound must be stated in bytes, and when it is reached the writer degrades to an explicit refusal with a drop counter.
+
+**The frame loop's shape is what keeps the watchdog alive.** The receive loop does one thing per frame: a non-blocking `append` to a bounded deque. Everything else is a different task. Bronze is owned by **one writer per `(venue, channel)`** — one channel per venue today, `orderbook_delta` for Kalshi and `book` for Polymarket, so **two bronze writers**, a count that follows the channel count if a venue gains a second — and Redis by one writer per venue, so **two**. Each writer has its own bounded buffer and its own drop counter, so a slow Redis never consumes the bronze budget or the reverse. The loop's maximum per-frame work is one `append`, and its failure mode is a counter, never a stall.
+
+An `await` in the receive loop stalls it exactly as a blocking call does, and the venue's watchdog cannot tell the two apart: Kalshi's server heartbeat goes unanswered and Polymarket's 10 s application-level PING goes unsent either way, and either one kills the socket. So "never blocks" means no `await` in the loop, not just no synchronous I/O.
 
 **Topology is one host until a stated trigger.** The plan is a single machine running `docker compose`: capture, engine, API, Postgres, Redis, Prometheus and Grafana. That is the smallest thing that satisfies these SLOs, and it is named so that "no multi-AZ" is an accepted risk rather than an unexamined default.
 
@@ -455,7 +592,7 @@ capture continuity               p99 inter-frame gap <= 2 s          ws_interfra
 bronze write success             >= 99.99% of frames persisted       bronze_writes_total{outcome}  ratio < 0.9999 for 10 min
 ladder freshness                 p95 age <= max(5 s, 3 x conflate)   book_age_ms                 p95 over gate for 10 min
 API latency                      p95 <= 200 ms at 5 rps              http_request_duration_ms    p95 > 200 ms for 10 min
-replay determinism               byte-identical on 3 frame sets      replay_hash_total{result}   any mismatch (CI gate)
+replay determinism               integer value-tuple hash, 3 sets    replay_hash_total{result}   any mismatch (CI gate)
 ```
 
 The freshness SLO bound is the **same expression as D-07's gate** (`max(5 s, 3 x conflation_interval)`). The earlier wording used `2 x conflation`, which is tighter than the gate: at 1000 ms conflation a system behaving exactly as specified shows 5 s against a 2 s target and the SLO is permanently red. `bronze_writes_total` carries an `outcome` label because `bronze_write_failures_total` alone cannot compute a success ratio.
@@ -506,7 +643,7 @@ Thirty sequential phases. Each is one deliverable with a check that proves it. `
 
 **Phase 1 — Repository scaffold, toolchain, CI, module boundaries** — owner `devops`
 - **Objective:** a repo where the architecture's dependency rules are mechanically enforced.
-- **Tasks:** `uv` project on Python 3.11+; `src/pme/` tree for every module; ruff, mypy strict, pytest; `import-linter` layer contract (`contracts`/`platform` at the bottom, `pricing` pure, `api` may not import `pricing`); pre-commit; CI running lint, types, tests against a Postgres and Redis service container; `.env.example`.
+- **Tasks:** `uv` project on Python 3.12+ (`requires-python >=3.12`, so stdlib `itertools.batched` covers the ticker and POST-batch chunking; `ruff`'s `target-version`, `mypy`'s `python_version` and `.python-version` all say 3.11 today and move with it, and each is a place the floor can drift back); `src/pme/` tree for every module; ruff, mypy strict, pytest; `import-linter` layer contract (`contracts`/`platform` at the bottom, `pricing` pure, `api` may not import `pricing`); pre-commit; CI running lint, types, tests against a Postgres and Redis service container; `.env.example`.
 - **Files:** `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.importlinter`, `src/pme/__init__.py`, `tests/conftest.py`.
 - **Depends on:** none.
 - **Decisions:** D-01, one package and five entrypoints with downward-only imports.
@@ -520,25 +657,34 @@ Thirty sequential phases. Each is one deliverable with a check that proves it. `
 
 **Phase 2 — Platform foundations: config, secrets, logging, metrics, compose** — owner `devops`
 - **Objective:** one place for configuration, one log shape, one metrics endpoint, and the local infrastructure.
-- **Tasks:** typed `pydantic-settings` `Settings` failing at import; structlog JSON with a context binder and a redaction filter; metrics via `start_http_server` for services and `app.mount` for FastAPI; health and readiness probes; `deploy/alerts.yml` with one rule per SLO; pgBackRest WAL archiving plus a nightly full backup, and the restore drill that proves it; compose services for Postgres 17, Redis 8 (`appendonly yes`, `appendfsync everysec`, `maxmemory-policy noeviction`), and S3-compatible storage behind `S3_ENDPOINT_URL`.
+- **Tasks:** typed `pydantic-settings` `Settings` failing at import; structlog JSON with a context binder and a redaction filter; metrics via `start_http_server` for services and `app.mount` for FastAPI; health and readiness probes; `deploy/alerts.yml` with one rule per SLO; pgBackRest WAL archiving plus a nightly full backup, and the restore drill that proves it; compose services for Postgres 17, **Redis 8.2.7 or newer** (`appendonly yes`, `appendfsync everysec`, `maxmemory-policy noeviction`), and S3-compatible storage behind `S3_ENDPOINT_URL`.
+
+- **Redis is pinned by capability, not by major version.** The compose image is **8.2.7 or newer, pinned by digest** — a tag is not a range. "Redis 8" does not guarantee the `ACKED` reference policy exists, and 8.2.7 is the release that made `MAXLEN ~` trim under it at all (D-08). The client is pinned to a `redis-py` release whose `xadd` accepts the reference-policy argument. `redis>=5.2` is not enough, because a client that cannot express the option silently falls back to `KEEPREF` and every setting in this phase measures the wrong thing.
 
 - **Every setting, named.** A setting that is not listed here gets a default nobody chose:
 ```text
 POSTGRES_DSN  REDIS_URL  S3_ENDPOINT_URL  S3_BUCKET  S3_PREFIX
-KALSHI_KEY_ID  KALSHI_PRIVATE_KEY_PATH  KALSHI_TIER_RPS
+KALSHI_KEY_ID  KALSHI_PRIVATE_KEY_PATH
+KALSHI_TIER_RPS_{CAPTURE,REST,BACKFILL}
 PM_GAMMA_URL  PM_CLOB_URL  PM_DATA_URL
 CONFLATION_INTERVAL_MS_{KALSHI,POLYMARKET}   (Polymarket = 0)
 LADDER_CLIP_MICROS  LADDER_CLIP_BASIS  OPPORTUNITY_DECAY_FLOOR_MICROS
-FILL_RISK_MICROS  RETENTION_DAYS_{BOOK_INDEX,TRADE,EDGE_LADDER}
+OPPORTUNITY_ENTER_MARGIN_MICROS  FILL_RISK_MICROS
+RETENTION_DAYS_{BOOK_INDEX,TRADE,EDGE_LADDER}
 API_STATIC_TOKEN  LOG_LEVEL  SPILL_BUFFER_BYTES
 ```
-  Four of these must have **no default**, failing at import if unset, because a silent default produces a wrong number rather than a crash: `CONFLATION_INTERVAL_MS_*` (moves D-07's gate and the SLO denominator), `LADDER_CLIP_MICROS`/`BASIS` (ignores `qty_basis`), `FILL_RISK_MICROS` (a 0 inflates L4), `OPPORTUNITY_DECAY_FLOOR_MICROS` (dead edges stay `qualified`).
+  Seven of these must have **no default**, failing at import if unset, because a silent default produces a wrong number rather than a crash: `CONFLATION_INTERVAL_MS_*` (moves D-07's gate and the SLO denominator), `LADDER_CLIP_MICROS`/`BASIS` (ignores `qty_basis`), `FILL_RISK_MICROS` (a 0 inflates L4), `OPPORTUNITY_DECAY_FLOOR_MICROS` (dead edges stay `QUALIFIED`), `OPPORTUNITY_ENTER_MARGIN_MICROS` (a 0 deletes the hysteresis).
+
+  The Kalshi budget is **three** settings, not one. Capture, REST discovery and backfill are separate entrypoints, so one per-process bucket sized for the account's tier lets each spend the whole budget and silently triples the account's rate. The three values sum to the tier.
+
+  This phase shipped with a single `kalshi_tier_rps` and no enter margin. The split, `OPPORTUNITY_ENTER_MARGIN_MICROS` and P3's `ClipBasis` are therefore **retrofits to `platform/settings.py` and `contracts/enums.py`**, carried in the phases that own those files.
+  `Settings` also validates `OPPORTUNITY_ENTER_MARGIN_MICROS > 0`, so the enter margin cannot collapse into the floor and leave the chattering the setting exists to stop.
 - **Files:** `src/pme/platform/{settings.py,logging.py,metrics.py,retry.py,clock.py}`, `docker-compose.yml`, `deploy/alerts.yml`, `deploy/backup.md`, `docs/runbooks/restore.md`, `.env.example`, `src/pme/api/app.py`, `tests/platform/`.
 - **Depends on:** P1.
 - **Decisions:** D-08 (Redis persistence), D-09 (frozen image behind one endpoint variable), secrets never logged.
 
 - **Acceptance:** `docker compose up -d` exits 0 and within 90 s `docker compose ps --format json` reports every service `healthy`; `/metrics` returns exposition text; a missing required setting fails at import naming the field; `alerts.yml` parses under `promtool check rules`; a restore into a scratch database returns the row count recorded at backup time.
-- **Testing:** a settings test per required field, including one asserting each of the four no-default keys raises at import; a redaction test asserting `KALSHI-ACCESS-SIGNATURE` never appears in logs; `promtool check rules` as a CI step.
+- **Testing:** a settings test per required field, including one asserting each of the five no-default keys raises at import; a redaction test asserting `KALSHI-ACCESS-SIGNATURE` never appears in logs; `promtool check rules` as a CI step.
 - **Failure scenarios:** Redis started on default policies (silent stream loss); blob storage unreachable at startup; a secret leaked through a `Settings` repr; alerts defined but never loaded by the evaluator.
 - **Done when:** a service starts, logs JSON, serves metrics, `docker compose up` is the documented dev path, and the restore drill has run once against a scratch database.
 
@@ -546,8 +692,11 @@ API_STATIC_TOKEN  LOG_LEVEL  SPILL_BUFFER_BYTES
 
 **Phase 3 — Canonical contracts, validators, and the ADR set** — owner `backend` (ADR text authored by `architect`, who reviews)
 - **Objective:** one typed vocabulary shared by the venue adapters and the pure pricing module, with the invariants that catch venue quirks at the edge.
-- **Tasks:** Pydantic v2 models for `MarketVersion`, `Outcome`, `BookLevel`, `BookView`, `BookDelta`, `Trade`, `Resolution`, `FeeSpec`, `MatchEvidence`, `EdgeLadder`, `PaperFill`; enums for `status`, `reason_code`, `comparator`, `group_role`, `qty_basis`; validators for price range, tick alignment, missing side to `None`, crossed flag, `qty_basis` agreement, `rung is None <=> NOT_COMPUTED`; ADRs 0001–0007.
+- **Tasks:** Pydantic v2 models for `MarketVersion`, `Outcome`, `BookLevel`, `BookView`, `BookDelta`, `Trade`, `Resolution`, `FeeSpec`, `MatchEvidence`, `EdgeLadder`, `PaperFill`; enums for `status`, `reason_code`, `comparator`, `group_role`, `qty_basis`, `clip_basis`; a `LadderRequest` bundle carrying every L4 and G4 input, because the ladder signature may not reach `platform` for them; validators for price range, tick alignment, missing side to `None`, crossed flag, `qty_basis` agreement, `rung is None <=> NOT_COMPUTED`; ADRs 0001–0007.
 - **Files:** `src/pme/contracts/*.py`, `docs/adr/0001..0007`, `tests/contracts/`.
+
+- **This phase shipped before the ladder work, so three of its products are retrofits and the plan says so once, here.** They are `ClipBasis`, the `LadderRequest` bundle, and the `EdgeLadder` columns P25 persists (`state_hash`, `haircut_micros`, `settlement_authority_a`/`_b`, and the per-leg as-at-pricing block). A retrofit is a contract change plus a fixture change in the same commit; the suite is green today, so a later phase that adds a required field without updating `tests/contracts/test_ladder.py` turns a green suite red for a reason the task list did not predict.
+- **`ClipBasis` is a second enum, and the comparison that mixes it with `QtyBasis` must be by value.** `QtyBasis` stays three-valued; `ClipBasis` is `{contract, share}`. The shipped validator reads `rung.qty_basis is not self.clip_basis`, an identity test, and two `StrEnum` members with the same value are not identical — so when the rung basis and the clip basis come from different enums every ladder is rejected. The validator compares `!=`, and a fixture pins the cross-enum case so the identity form cannot come back.
 - **Depends on:** P2.
 - **Decisions:** D-02, D-06, D-09. The contract layer flags an observed state, it never raises inside a delta handler.
 
@@ -579,6 +728,8 @@ def include_name(name, type_, parents):
     return not (type_ == "table" and re.match(r".+_\d{4}_\d{2}$", name or ""))
 ```
   A CI gate rejects any revision file containing `drop_table` or `drop_column` unless it references a migration-managed table.
+
+- **Nine tables arrive after this phase, so the fence is widened here once.** `fee_spec` (0004, P20), `market_link` and `match_evidence` (0005, P21), `match_decision` (0006, P22), `edge_ladder` (0007, P25), `opportunity` and `opportunity_event` (0008, P26), `backtest_run` (0009, P27), `paper_fill` (0010, P28). `database` owns the DDL and the writing phase owns the semantics: the columns, the keys and the writer ship in the phase that inserts the rows, and each late revision is held to this phase's CI gate and its own fence predicate. The fence as written excludes partition children only, so an autogenerate run against a database that already holds those tables proposes `drop_table` for every one of them; widen it to the tables each later revision owns until that revision's `MetaData` entry is in the branch.
 - **Files:** `alembic/versions/0001_initial.py`, `alembic/versions/0002_bulk_tables.py`, `src/pme/store/{schema.py,partitions.py}`, `tests/store/test_migrations.py`.
 - **Depends on:** P3.
 - **Decisions:** D-03, D-10.
@@ -592,10 +743,12 @@ def include_name(name, type_, parents):
 
 **Phase 5 — Bronze writer** — owner `backend`
 - **Objective:** immutable, replayable raw capture in the object store, with one pointer row per flushed file.
-- **Tasks:** S3 client over `S3_ENDPOINT_URL` with path-style addressing; write-once layout `bronze/venue=.../channel=.../dt=.../hour=.../epoch=.../part-{uuid}.parquet`; buffering with size and time rotation; sha256 as the idempotency key; one `raw_segment` row per file; bounded local disk spill for object-store outages; request headers stripped before persistence.
+- **Tasks:** S3 client over `S3_ENDPOINT_URL` with path-style addressing, `obstore` pinned `<0.13` behind `bronze/writer.py` because path-style is its default and it carries no botocore chain, with `boto3` as the pinned fallback; write-once layout `bronze/venue=.../channel=.../dt=.../hour=.../epoch=.../part-{uuid}.parquet`; buffering with size and time rotation, `LazyFrame.sink_parquet` first because it streams with bounded memory and `pyarrow` only if `sink_parquet` cannot express the rotation flush; sha256 as the idempotency key; one `raw_segment` row per file; bounded local disk spill for object-store outages; request headers stripped before persistence.
 - **Files:** `src/pme/bronze/{writer.py,layout.py,segment.py}`, `src/pme/store/raw_segment.py`, `tests/bronze/`.
 - **Depends on:** P4.
-- **Decisions:** D-03. Bronze is the only irreplaceable artifact, so it blocks and retries rather than dropping.
+- **Decisions:** D-03. Bronze is the only irreplaceable artifact, so the **writer** blocks and retries rather than dropping. The **frame handler** never does: it appends to a bounded buffer and returns, and a drop happens only on buffer exhaustion inside the stated byte bound (see Security and operations).
+
+- **`ChecksumSHA256` and `BadDigest` are re-proven, not inherited.** The single-part upload check and its test were written against the `boto3` client, and `obstore` does not carry that behaviour over. Both are rewritten here against the new client; the old pair is not a proof of the new one.
 
 - **Acceptance:** the same batch written twice yields one object and one row; killing the process mid-buffer loses no acknowledged frame; the prefix matches the documented layout exactly.
 - **Testing:** duplicate-write idempotency; spill-buffer drain against a stub S3 that fails for N seconds; a round trip back into a Polars frame.
@@ -702,7 +855,7 @@ def include_name(name, type_, parents):
 
 **Phase 12 — Kalshi WebSocket capture** — owner `backend`
 - **Objective:** continuous, gap-detected order-book capture over a signed handshake.
-- **Tasks:** handshake re-signed per attempt; subscribe by `market_ticker` never `market_id`; snapshot then delta with per-`sid` contiguous `seq`; gap triggers a snapshot, a second gap a resubscribe; empty side keys treated as absent; signed `delta_fp` application; `(conn_epoch, seq)` ordering with `clock` stored but never keyed; a two-miss Ping watchdog; configurable conflation; every frame to bronze, canonical deltas to Redis, keyframe every 60 s.
+- **Tasks:** handshake re-signed per attempt; subscribe by `market_ticker` never `market_id`; snapshot then delta with per-`sid` contiguous `seq`; gap triggers a snapshot, a second gap a resubscribe; empty side keys treated as absent; signed `delta_fp` application; `(conn_epoch, seq)` ordering with `clock` stored but never keyed; a two-miss Ping watchdog; configurable conflation; every frame appended to the channel's bounded buffer and nothing else — the bronze writer task owns the object store and a second task owns Redis (the shape is stated in Security and operations), so the receive loop never awaits a write; canonical deltas to Redis; keyframe at D-03's interval.
 - **Files:** `src/pme/ingest/kalshi_ws.py`, `src/pme/venues/kalshi/{ws.py,decode.py}`, `tests/venues/kalshi/test_ws_replay.py`.
 - **Depends on:** P11. **Starts now**, user-confirmed on 2026-12-01: capture runs from this phase onward and is not deferred until matching is verified (D-04). It never stops once running, because book state rebuilds from bronze and bronze rebuilds from nothing.
 - **Decisions:** D-04, D-07, D-08.
@@ -716,7 +869,7 @@ def include_name(name, type_, parents):
 
 **Phase 13 — Polymarket WebSocket capture** — owner `backend`
 - **Objective:** the equivalent capture path, including its array-wrapped frames.
-- **Tasks:** connect to `/ws/market` and subscribe by `assets_ids`; a parser accepting dict or list from frame 1; `book` as an authoritative replacement keyed by `hash`; `price_change` applying `size` as the new aggregate (0 removes the level); hash mismatch to `HASH_MISMATCH` awaiting a fresh `book`; PING every 10 s with a PONG watchdog; reconnect with full jitter; bronze, Redis, keyframe.
+- **Tasks:** connect to `/ws/market` and subscribe by `assets_ids`; a parser accepting dict or list from frame 1; `book` as an authoritative replacement keyed by `hash`; `price_change` applying `size` as the new aggregate (0 removes the level); hash mismatch to `HASH_MISMATCH` awaiting a fresh `book`; PING every 10 s with a PONG watchdog, which is why this receive loop runs P12's shape: one non-blocking append per frame and publisher tasks behind it; reconnect with full jitter; bronze, Redis, keyframe.
 
 - **Polymarket has no sequence number**, so a dropped `price_change` is invisible to the stream itself. The keyframe is a REST `/book` re-fetch compared level by level against the applied-delta set. Any difference emits `HASH_MISMATCH`, and the market stays `RESYNCING` until a fresh authoritative `book` arrives. A keyframe built from the capture's own state proves nothing: the state that missed the frame is the state that built the keyframe, and a replay of the holed capture reproduces the same wrong numbers and hashes identically.
 - **Files:** `src/pme/ingest/polymarket_ws.py`, `src/pme/venues/polymarket/{ws.py,decode.py}`, `tests/venues/polymarket/test_ws_replay.py`.
@@ -748,7 +901,7 @@ def include_name(name, type_, parents):
 
 **Phase 15 — Redis bus, keyframes, lag gauges, DLQ replay** — owner `backend`
 - **Objective:** a bus whose worst failure is added latency.
-- **Tasks:** stream publisher and consumer with consumer groups; `XADD` with `MAXLEN ~` and `XTRIM ... ACKED`; periodic `XAUTOCLAIM`; keyframe entries every 60 s; `XPENDING` age and `XINFO GROUPS` lag as gauges updated by a task in the owning process; a bounded local ring in capture for a Redis outage; the phase-10 DLQ replay wired into the same runner.
+- **Tasks:** stream publisher and consumer with consumer groups; `XADD ... MAXLEN ~ ... ACKED`, where the reference policy is an argument of the `XADD` and not a separate `XTRIM`; `XADD` **pipelined with a 5-10 ms flush**, because one round trip per frame serialises the writer (at this plan's 15,000 frames/s and a ~0.1 ms loopback RTT — an assumption to be measured, not a measurement — one-at-a-time `XADD` spends ~1.5 s waiting per wall second); periodic `XAUTOCLAIM`; keyframe entries at D-03's per-venue interval; `XPENDING` age and `XINFO GROUPS` lag as gauges updated by a task in the owning process; a bounded local ring in capture for a Redis outage; the phase-10 DLQ replay wired into the same runner.
 - **Files:** `src/pme/bus/{publisher.py,consumer.py,keyframe.py}`, `src/pme/platform/metrics.py`, `tests/bus/`.
 - **Depends on:** P14.
 - **Decisions:** D-08. The gauge reads pending age, not count: a growing count with a flat delivered-id is the signature of a dangling pending list.
@@ -762,14 +915,14 @@ def include_name(name, type_, parents):
 
 **Phase 16 — Depth persistence: Parquet lake, `book_head`, snapshot index** — owner `database` + `backend`
 - **Objective:** queryable, replayable depth history that never becomes Postgres rows.
-- **Tasks:** a silver Parquet writer for depth-walked snapshots (ts-sorted, one file per market-hour); `book_head` upsert of the latest view; `book_snapshot_index` pointer rows with hash and top of book; retention per table and prefix; a compaction job for small files; a DuckDB/Polars read path proving a clip walk over a historical hour.
+- **Tasks:** a silver Parquet writer for depth-walked snapshots, **one file per `(venue, hour, bucket)`** where a bucket holds ~35 market-hours — ~430 files/hour at the 100-500 MB target, where one file per market-hour is ~2.9 MB, 360k files/day and 34.7× under it; **sorted by `(market_id, ts)`** (row-group statistics, not column position, are what prune a per-market read); `book_head` upsert of the latest view; `book_snapshot_index` pointer rows with hash and top of book; retention per table and prefix; a bucket rollover job replacing the small-file compaction pass; a DuckDB/Polars read path proving a clip walk over a historical hour.
 - **Files:** `src/pme/store/{book_head.py,book_index.py}`, `src/pme/bronze/silver.py`, `tests/store/test_depth_lake.py`.
 - **Depends on:** P15.
-- **Decisions:** D-03, D-09 (DuckDB for lake SQL, Polars for compute with `maintain_order=True`).
+- **Decisions:** D-03, D-09 (DuckDB for lake SQL; Polars for compute, with `maintain_order=True` only on `group_by`, `unique`, `join` and `sort` — `collect()` has no such parameter, and the flag on `group_by` blocks the streaming engine).
 
-- **Acceptance:** a historical clip walk returns the same VWAP as the live walk of the same book; `book_head` holds one row per market; a 30-day retention drop removes whole prefixes in minutes.
+- **Acceptance:** a historical clip walk returns the same VWAP as the live walk of the same book; `book_head` holds one row per market; a 30-day retention drop runs as `DeleteObjects` batches or a lifecycle rule — ~430 files/hour x 24 ≈ 10.3k objects/day, 1000 keys per request ≈ 11 calls/day. S3 has no directory delete, so the drop is an enumeration and not a prefix removal.
 - **Testing:** live-versus-lake VWAP equality; compaction assertion; retention idempotency.
-- **Failure scenarios:** small-file explosion slowing lake scans; `book_head` left `LIVE` after a crash; Parquet written out of ts order, defeating pushdown.
+- **Failure scenarios:** small-file explosion slowing lake scans; `book_head` left `LIVE` after a crash; Parquet sorted `ts`-first across the whole file, so every per-market read scans it.
 - **Done when:** depth for a captured day is queryable from S3 alone with Postgres holding only pointers.
 
 ---
@@ -780,13 +933,14 @@ def include_name(name, type_, parents):
 
 - **`status` is not part of the claim.** An earlier draft versioned on a change to "rules, description, deadline, tick or status", while the acceptance said unrelated changes create no version. Thousands of markets close daily, so every routine close would fire a version, demote a human-verified `AUTO` pair to `STALE`, and emit `RULE_AMENDMENT`. Within a week the amendment signal is noise and R3 has no detector left.
 - **Excluded from `claim_hash` and stated here so nobody re-adds them:** `status`, `active`, `closed`, `last_price`, `volume`, `liquidity`, `open_interest`, best bid/ask, venue `updated_at`. Each moves for reasons that are not a change of claim.
+- **The normalizer is one pure function with a version, because `claim_hash` is the join a human-verified match hangs on.** `clause_normalizer(text) -> str` is the whole definition: NFKC, casefold, collapse every whitespace run to one space, strip, and nothing else. No configuration, no optional steps. `claim_hash = sha256(NORMALIZER_VERSION + "\x00" + clause_normalizer(text))`, so an intentional change is a new version and an accidental one is visible. The Unicode risk is bounded rather than dramatic — the mappings NFKC and casefold use are fixed by the stability policy and do not move between CPython releases, so a CPython minor bump is a worst case rather than an expected re-versioning of every market — but an unversioned hash makes the blast radius unbounded for the release where one does move, and a version bump is exactly the R3 re-verification event, which is the correct outcome.
 - **Files:** `src/pme/store/market_version.py`, `src/pme/identity/amendments.py`, `tests/identity/test_amendments.py`.
 - **Depends on:** P16.
 - **Decisions:** D-05, R3. Version rows are append-only; a change is a new version, never an update.
 
 - **Acceptance:** editing a rules string creates a version, demotes the decision, and closes the opportunity with the right event; a `status` flip from `active` to `closed` creates **no** version and leaves the decision intact; a `last_price` change creates no version.
 - **Testing:** an amendment fixture per venue; a status-flip fixture asserting zero new versions; an idempotent no-change poll; the exclusion constraint rejecting overlap.
-- **Failure scenarios:** a venue re-serializing identical rules with whitespace differences causing churn (normalize before hashing); a demotion that misses open opportunities.
+- **Failure scenarios:** a venue re-serializing identical rules with whitespace differences causing churn (`clause_normalizer` under `NORMALIZER_VERSION`, above); a demotion that misses open opportunities.
 - **Done when:** an amended market shows a clause diff on the dashboard and no ladder prices after the amendment.
 
 ---
@@ -824,7 +978,7 @@ def include_name(name, type_, parents):
 **Phase 20 — Fee and settlement model registry** — owner `backend`
 - **Objective:** costs as versioned data, not code constants.
 - **Tasks:** `fee_spec` rows per venue and market class with effective ranges; Kalshi `fee_type`/`fee_multiplier` with event and series overrides; Polymarket `feesEnabled`/`feeSchedule`/`feeType`; exact integer implementations (Kalshi `ceil(Fraction)`, Polymarket 5 dp plus a minimum); a settlement haircut per market class; parity fixtures; one resolver used by live pricing, backtest and API replay alike.
-- **Files:** `src/pme/pricing/{fees.py,settlement.py,registry.py}`, `sql/seed/fee_spec.sql`, `tests/pricing/test_fees.py`.
+- **Files:** `src/pme/pricing/{fees.py,settlement.py,registry.py}`, `src/pme/store/fee_spec.py`, `alembic/versions/0004_fee_spec.py`, `sql/seed/fee_spec.sql`, `tests/pricing/test_fees.py`.
 - **Depends on:** P16, P19.
 - **Decisions:** D-06. An unknown scheme is `NOT_COMPUTED`; a mismatch with a real fill invalidates the version.
 
@@ -838,7 +992,7 @@ def include_name(name, type_, parents):
 **Phase 21 — Deterministic matching rules and evidence record** — owner `backend` — **Milestone M4**
 - **Objective:** equivalence decided by gates, with the evidence stored.
 - **Tasks:** clause parsing to `(subject_class, subject, comparator, threshold_micros, time_basis, source_family)` for both venues; hard gates H1–H5; structural pair generation from group tables; `match_evidence` with per-gate booleans and per-rule soft components; `market_link` creation; tiering `AUTO`/`REVIEW`/`REJECT`; `scorer_version` recorded.
-- **Files:** `src/pme/matcher/{clauses.py,gates.py,evidence.py,tier.py,pairs.py}`, `tests/matcher/`.
+- **Files:** `src/pme/matcher/{clauses.py,gates.py,evidence.py,tier.py,pairs.py}`, `src/pme/store/{market_link.py,match_evidence.py}`, `alembic/versions/0005_market_link_and_match_evidence.py`, `tests/matcher/`.
 - **Depends on:** P17, P20.
 - **Decisions:** D-05. No LLM or embedding in the gate path.
 
@@ -855,7 +1009,7 @@ def include_name(name, type_, parents):
 
 - **Undo is an append, not a delete.** Verification rows are INSERT-only into an append-only table, so a keystroke can never be un-done by removal. An undo writes a new row naming the row it supersedes, and a read takes `max(decision_seq)` per pair. The queue's undo button posts that row; it does not flip state in the client, and it disables once the row has been refetched and the page has advanced. Updating `match_decision` in place would silently overwrite the first verifier's decision on the second verification, which is the audit trail D-05 exists to produce. Identity is asserted, not authenticated: one shared static token, and the operator types their own `verifier_id`, which is required and non-empty. The trail records a claim, not an authenticated account. Per-user auth later is a token-store change plus a lookup, not a change to this table or the gate logic.
 - **Bulk returns both halves.** `POST /matches/bulk` takes an explicit id list and returns `{applied: [...], failed: [{id, reason}]}`. A single toast for a partial application is how 40 pairs get recorded as verified when 12 were rejected.
-- **Files:** `src/pme/matcher/{candidates.py,queue.py}`, `src/pme/store/match_decision.py`, `src/pme/api/routes/matches.py`, `tests/matcher/test_queue.py`.
+- **Files:** `src/pme/matcher/{candidates.py,queue.py}`, `src/pme/store/match_decision.py`, `alembic/versions/0006_match_decision.py`, `src/pme/api/routes/matches.py`, `tests/matcher/test_queue.py`.
 - **Depends on:** P21.
 - **Decisions:** D-05. A reject without a reason is refused. Embeddings wait until the golden set shows recall is short, and adding them needs an ADR.
 
@@ -896,29 +1050,38 @@ def include_name(name, type_, parents):
 
 **Phase 25 — Depth walk, ladder rungs L0–L4, reason codes** — owner `backend` — **Milestone M5**
 - **Objective:** the product's central number, computed one way, in one place.
-- **Tasks:** a pure `pricing.ladder(pair, view_a, view_b, clip, fee_spec_set, now_ms)`; a best-first VWAP walk with `qty_basis` conversion at the leg adapter; rungs L0–L4; the `fill_risk` term; settlement haircut; a reason code on every refusal path; `edge_ladder` persistence with snapshot ids and ages; a rung monotonicity assertion.
-- **Files:** `src/pme/pricing/{ladder.py,depth.py,risk.py}`, `src/pme/store/edge_ladder.py`, `tests/pricing/test_ladder.py`.
+- **Tasks:** a pure `pricing.ladder(request: LadderRequest) -> EdgeLadder`; a best-first VWAP walk with `qty_basis` conversion at the leg adapter; rungs L0–L4; the `fill_risk` term; settlement haircut; a reason code on every refusal path; `edge_ladder` persistence with `state_hash`, the snapshot ids, the per-leg as-at-pricing inputs and ages; a rung monotonicity assertion.
+
+- **The signature takes everything L4 and G4 need, as arguments.** `LadderRequest` carries both `BookView`s, the `Clip`, `fee_spec_set`, `fill_risk_micros`, `haircut_micros` with `haircut_spec_version`, `tier`, and each leg's `settlement_authority`. A signature without those cannot compute L4 or evaluate G4, and it could not have before: `settlement_authority` was recorded nowhere, which is why it lands on the row as `settlement_authority_a`/`_b` in this phase.
+- **`LadderRequest` lives in `pme.contracts`, not `pme.pricing`.** `.importlinter`'s `pricing-imports-contracts-only` contract forbids `pme.pricing` importing `pme.platform`, which owns `FILL_RISK_MICROS` and every other risk constant, and contracts already holds `EdgeLadder` — one vocabulary in one place. `pricing` receives risk constants **as arguments** and reads no global, so the pure module stays pure and a test can price with a `fill_risk_micros` the process never loaded.
+- **`clip_basis` is `ClipBasis` in {contract, share}.** `L1..L4 = clip * 1_000_000 - costs` is payout arithmetic valid only for a count basis, and a validator that asserts only "rung basis equals clip basis" accepts a notional ladder today. `QtyBasis` stays three-valued, because quantities such as an order minimum are notional; a notional clip is refused at the contract boundary by the `ClipBasis` validator, not by a new reason code (the set is closed).
+- **Files:** `src/pme/pricing/{ladder.py,depth.py,risk.py}`, `src/pme/contracts/ladder.py`, `src/pme/store/edge_ladder.py`, `alembic/versions/0007_edge_ladder.py`, `tests/pricing/test_ladder.py`.
 - **Depends on:** P16, P20, P21.
 - **Decisions:** D-02, D-06, D-07. The depth walk is the impact model; no extra tick.
 
-- **Acceptance:** worked examples A–C reproduce; every reason code has a test; rungs are monotone non-increasing; a stale leg yields `NOT_COMPUTED/STALE_BOOK`.
-- **Testing:** a monotonicity property test; table-driven reason-code tests; a clip slightly above depth giving `CLIP_EXCEEDS_DEPTH`; a `qty_basis` mismatch failing validation.
-- **Failure scenarios:** double-counting impact (tick plus walk); extrapolating past displayed depth; a cost marked known while its fee version is missing.
-- **Done when:** one ladder row per (pair, direction, clip, snapshot pair) exists and no number lacks a rung status.
+- **Acceptance:** worked examples A–C reproduce; every reason code has a test; `L1 >= L2 >= L3 >= L4`, with L0 excluded from the ordering because it is a rate in bps and nothing compares across the two scales; a stale leg yields `NOT_COMPUTED/STALE_BOOK`.
+- **Testing:** a monotonicity property test over the four micros rungs; table-driven reason-code tests; a clip slightly above depth giving `CLIP_EXCEEDS_DEPTH`; a notional clip refused by `ClipBasis` before any rung is attempted; a `qty_basis` mismatch failing the basket validator.
+- **Failure scenarios:** double-counting impact (tick plus walk); extrapolating past displayed depth; a cost marked known while its fee version is missing; a haircut that arrives absent and silently becomes 0.
+- **Done when:** one ladder row per (pair_id, direction, clip, basis, realization, fee_spec_version, state_hash, dt) exists — one row per distinct ladder state, not one per snapshot pair — and no number lacks a rung status.
 
 ---
 
 **Phase 26 — Opportunity lifecycle and risk gates** — owner `backend`
 - **Objective:** an edge that appears, decays and disappears is a state machine, not a row.
-- **Tasks:** states `detected`, `qualified`, `decayed`, `invalidated`, `expired`; gates for tier, staleness, skew, crossed, closed, settlement divergence, clock regression and maintenance; `opportunity_event` transitions with reasons; dedupe so one edge does not create one row per tick; a decay rule when L4 falls below a configured floor.
+- **Tasks:** states `DETECTED`, `QUALIFIED`, `EXPIRED`, `CLOSED` — the four values `pme.contracts.enums.OpportunityState` ships, in its spelling, not extended; gates for tier, staleness, skew, crossed, closed, settlement divergence, clock regression and maintenance; `opportunity_event` transitions with reasons; dedupe so one edge does not create one row per tick; hysteresis on the decay floor.
 
-- **Restart sweep.** The keyframe repairs book state; nothing repairs the opportunities that were open when the engine died. At startup the engine sweeps every row in `detected` or `qualified` to `invalidated` with reason `ENGINE_RESTART`, then re-derives from the current books. Without it an opportunity invalidated mid-death stays `qualified` forever and the dashboard renders a frozen L4 as live.
-- **Files:** `src/pme/opportunity/{lifecycle.py,gates.py}`, `src/pme/store/opportunity.py`, `tests/opportunity/`.
+- **The enum has four members and the state machine has four states.** A decay is `QUALIFIED -> EXPIRED` with the decay record below, and an invalidation is `QUALIFIED -> CLOSED` carrying the gate's own reason code (`STALE_BOOK`, `CROSSED_BOOK`, `SETTLEMENT_DIVERGENCE`, `ENGINE_RESTART`, ...). Two new members would buy a display label each and cost the contract test that pins the enum, so they are not added.
+- **Hysteresis is an enter margin, not a dwell timer.** One floor alone makes an `L4` sitting on it chatter in and out, inserting a row per oscillation, which is the failure this phase exists to prevent. A dwell timer is worse the other way: it holds a genuinely dead edge `QUALIFIED` for the timer's whole length, which is the failure the restart sweep exists to prevent. So the ladder enters at `OPPORTUNITY_DECAY_FLOOR_MICROS + OPPORTUNITY_ENTER_MARGIN_MICROS` and leaves below the floor, and the setting is validated so the margin is positive.
+- **The decay reason is a record, not a code.** The ladder that decays is *computed*, not refused, so it has no reason code to carry and the reason set is closed. `opportunity_event` therefore allows a NULL reason on exactly one transition — `QUALIFIED -> EXPIRED` — and that row carries `l4_before`, `l4_now`, the floor and the margin. A validator refuses a NULL reason on every other transition. The invalidation path always has a code, because it always names a failed gate.
+- **The upsert names the partial index.** `ON CONFLICT (opportunity_id)` never fires: the arbiter of "one open row per direction" is the partial unique index, so a second open row raises `23505` instead of upserting. The conflict target is `(pair_id, direction)` with that index's predicate repeated — `ON CONFLICT (pair_id, direction) WHERE state IN ('DETECTED','QUALIFIED') DO UPDATE` — because a partial index only arbitrates a conflict inference that states the same predicate.
+
+- **Restart sweep.** The keyframe repairs book state; nothing repairs the opportunities that were open when the engine died. At startup the engine sweeps every row in `DETECTED` or `QUALIFIED` to `CLOSED` with reason `ENGINE_RESTART`, then re-derives from the current books. Without it an opportunity invalidated mid-death stays `QUALIFIED` forever and the dashboard renders a frozen L4 as live.
+- **Files:** `src/pme/opportunity/{lifecycle.py,gates.py}`, `src/pme/store/opportunity.py`, `alembic/versions/0008_opportunity.py`, `tests/opportunity/`.
 - **Depends on:** P25.
-- **Decisions:** D-06, D-07. Transitions are append-only and every state change names a reason.
+- **Decisions:** D-06, D-07. Transitions are append-only and every state change names a reason, except the single decay transition, which records its ladder pair instead because a computed ladder is not a refusal.
 
-- **Acceptance:** a book going stale closes the opportunity with the right event; a re-appearing edge opens a new opportunity rather than reopening the old one; an engine killed with two `qualified` rows leaves zero `qualified` rows after restart; transitions are a total function over the gate set.
-- **Testing:** a state-machine property test over all gate combinations; dedupe; decay; a kill-and-restart test asserting the sweep.
+- **Acceptance:** a book going stale closes the opportunity with the right event; a re-appearing edge opens a new opportunity rather than reopening the old one; an engine killed with two `QUALIFIED` rows leaves zero `QUALIFIED` rows after restart; transitions are a total function over the gate set; a second open row cannot be inserted at all — the partial index refuses it with `23505`, which is why the upsert names that index.
+- **Testing:** a state-machine property test over all gate combinations; dedupe; decay; a chatter test asserting an edge oscillating across the floor inserts one row and not one per tick; a kill-and-restart test asserting the sweep.
 - **Failure scenarios:** an opportunity that never expires because it is upserted forever; two directions of one pair merged.
 - **Done when:** the opportunity table reflects the observed life of an edge, with reasons, and no row is stuck.
 
@@ -926,14 +1089,16 @@ def include_name(name, type_, parents):
 
 **Phase 27 — Historical analytics and backtesting** — owner `backend` + `qa` — **Milestone M6**
 - **Objective:** ask "would this have worked" without lookahead.
-- **Tasks:** point-in-time replay over captured lake snapshots with the query bound asserted against the decision timestamp; a small custom event loop (not vectorbt or backtrader) with the fill model as explicit testable functions; `maintain_order=True` everywhere; discrepancy history and convergence analysis (how long an edge persisted and whether it decayed unaided); strategy metrics (hit rate, decay time, edge capture ratio, capacity at clip); `backtest_run` persistence and byte-identical determinism.
-- **Files:** `src/pme/backtest/{replay.py,fill_model.py,metrics.py,runner.py}`, `tests/backtest/`, `docs/findings/backtest.md`.
+- **Tasks:** point-in-time replay over captured lake snapshots with the query bound asserted against the decision timestamp; a small custom event loop (not vectorbt or backtrader) with the fill model as explicit testable functions; `maintain_order=True` on the four operators where row order reaches an output — `group_by`, `unique`, `join` and `sort` — and nowhere else, because `collect()` has no such parameter and the flag on `group_by` blocks the streaming engine; discrepancy history and convergence analysis (how long an edge persisted and whether it decayed unaided); strategy metrics (hit rate, decay time, edge capture ratio, capacity at clip); `backtest_run` persistence and a determinism hash over the integer value-tuple stream.
+- **Files:** `src/pme/backtest/{replay.py,fill_model.py,metrics.py,runner.py}`, `src/pme/store/backtest_run.py`, `alembic/versions/0009_backtest_run.py`, `tests/backtest/`, `docs/findings/backtest.md`.
+
+- **Determinism is a hash over values, not over Parquet.** Parquet bytes are not stable across writer versions, so a byte hash tests the encoder as much as the replay. The hash is over the stream of integer value tuples in emission order: same window, same tuples, same digest.
 - **Depends on:** P26.
 - **Decisions:** R1 (pre-capture windows are labelled theoretical-only), D-09.
 
-- **Acceptance:** two runs over one window are byte-identical; a lookahead query fails its assertion; a run over a capture window reproduces the ladders stored live.
+- **Acceptance:** two runs over one window produce an identical integer value-tuple hash; a lookahead query fails its assertion; a run over a capture window reproduces the ladders stored live, matched on `state_hash`.
 - **Testing:** determinism hash; lookahead assertion; fill-model units; a window containing a data gap.
-- **Failure scenarios:** silent lookahead from joining a later snapshot (the classic); row-order nondeterminism from Polars streaming; a strategy metric reported on a window with no depth.
+- **Failure scenarios:** silent lookahead from joining a later snapshot (the classic); row-order nondeterminism from Polars streaming where no ordering operator was pinned; a strategy metric reported on a window with no depth.
 - **Done when:** a backtest reproduces from a run id and every metric names its input window.
 
 ---
@@ -941,7 +1106,7 @@ def include_name(name, type_, parents):
 **Phase 28 — Paper trading** — owner `backend` — **Milestone M8**
 - **Objective:** simulated execution with honest fills and recorded failures.
 - **Tasks:** order intent to fill simulation against the snapshot at decision time; legs walked with the same depth function as the ladder; fees from the same `fee_spec_version`; partial fills when depth is short; a conservative fill rule (nothing beyond displayed depth, no price that was never displayed); positions plus realized and unrealized P&L in integer micros; rejected fills recorded with `reject_reason` and both quantities; a run-level P&L report.
-- **Files:** `src/pme/backtest/{paper.py,positions.py,pnl.py}`, `src/pme/store/paper_fill.py`, `tests/backtest/test_paper.py`.
+- **Files:** `src/pme/backtest/{paper.py,positions.py,pnl.py}`, `src/pme/store/paper_fill.py`, `alembic/versions/0010_paper_fill.py`, `tests/backtest/test_paper.py`.
 - **Depends on:** P27.
 - **Decisions:** D-06, D-07. A rejected fill is a first-class record, not an exception.
 
@@ -962,19 +1127,29 @@ COMPONENT        FIELDS IT READS                                                
 EdgeLadder       rungs[0..4] = {value, unit, qty_basis, status, reason},            edge_ladder
                  clip_micros, clip_basis, realization, fee_spec_version,
                  market_version_a, market_version_b, snapshot_a, snapshot_b,
-                 computed_at
-LegPanel         per leg: venue, best_bid_micros, best_ask_micros,                   edge_ladder
-                 cost_at_clip_micros, depth_at_clip, qty_basis, book_status,
+                 computed_at_ms
+LegPanel         per leg: venue, best_bid_micros, best_ask_micros,                  edge_ladder, per-leg
+                 cost_at_clip_micros, depth_at_clip, qty_basis, book_status,        as-at-pricing columns
                  source (KEYFRAME|DELTA), age_ms, age_basis (VENUE|RECEIVE)
 GateList         gates = {H1..H5: PASS|FAIL|UNKNOWN}, tier, scorer_version          match_evidence
-ProvenanceLine   snapshot ids, fee_spec_version, haircut_spec_version,              edge_ladder
-                 fill_risk_micros, market_version_a/b, clause_diff[], computed_at
-ModeChip         mode in LIVE|DELAYED|REPLAY|BACKFILL                               opportunity
+ProvenanceLine   state_hash, snapshot ids, fee_spec_version,                        edge_ladder
+                 haircut_spec_version, haircut_micros, fill_risk_micros,
+                 market_version_a/b, clause_diff[], computed_at_ms
+ModeChip         mode in LIVE|DELAYED|REPLAY|BACKFILL                               pipeline_check,
+                                                                                  refresh row
 RowActions       pair_id, decision_seq, current_decision, verifier_id,              match_decision
                  decided_at, allowed_actions[]
 PipelineBanner   pipeline_status, last_success, lag_seconds, degraded_reason       pipeline_check
 ```
-  Every number is an object, never a bare scalar: `{value, unit, qty_basis}`. `clip_micros` and `clip_basis` live once on the row, not inside each number. Every column listed on the `EdgeLadder` row is part of that row's unique key, so a recompute at a new fee version is a new row rather than an overwrite. Units in use are `micros` (totals), `price_micros` (0..1_000_000), `bps` (L0 only), `ms` and `s`. A cell that renders `3_072_500` as dollars, or as a per-contract figure at clip 100, misprices the trade by orders of magnitude.
+  Every number is an object, never a bare scalar: `{value, unit, qty_basis}`. `clip_micros` and `clip_basis` live once on the row, not inside each number.
+
+  **Stored columns and read-time derivations are distinguished here, because a derived field is not an unwritten one.** Stored on `edge_ladder`: `market_version_a`, `market_version_b`, `computed_at_ms` (the shipped `EdgeLadder` already requires it), `state_hash`, `haircut_micros` with `haircut_spec_version`, and the per-leg as-at-pricing block. `clause_diff[]` is stored on `market_version` by P17 and read by join, not copied. Three `RowActions` and `PipelineBanner` fields are derived at read time from a stated source and are deliberately not columns: `current_decision` is `max(decision_seq)` per pair (`match_decision`), `allowed_actions[]` is a function of that decision and the row's state, and `degraded_reason` is the newest `pipeline_check` row's own column.
+
+  The `EdgeLadder` key is `(pair_id, direction, clip_micros, clip_basis, realization, fee_spec_version, state_hash, dt)`. A recompute at a new fee version or a new ladder state is a new row rather than an overwrite, and the snapshot ids are carried columns rather than key members, so replaying the same snapshot pair collides and does not append.
+
+  Every field above is a stored column with a writer, not a value derived at request time. `LegPanel` reads the ladder's own `*_a`/`*_b` columns and never `book_head`: `book_head.age_ms` is the age at read time, so serving it would report the current age rather than the age pricing used, which this phase forbids. `ModeChip` reads the `pipeline_check` refresh row, because mode is a per-process fact while `opportunity` is per-pair-per-tick.
+
+  Units in use are `micros` (totals), `price_micros` (0..1_000_000), `bps` (L0 only), `ms` and `s`. A cell that renders `3_072_500` as dollars, or as a per-contract figure at clip 100, misprices the trade by orders of magnitude.
 - **/markets and /backtests are machine-consumer routes.** They have no P30 page and no later phase. They serve the backtest and paper-trading reports, so label them that way in the OpenAPI description: nobody builds UI against them and nobody deletes them as dead code.
 - **Files:** `src/pme/api/{app.py,deps.py,errors.py,schemas.py}`, `src/pme/api/routes/*.py`, `tests/api/`.
 - **Depends on:** P26, P28.
@@ -1063,6 +1238,7 @@ Parallel workstreams once P16 lands: backend on P20 and P25, database on P19 and
 3. Confirm the operator's cents-versus-percent preference before P30 locks the formatting table.
 4. Confirm the depth retention window (proposed: full lake, 90 days for `book_snapshot_index`) before P16 ships its drop policy.
 5. Verifier token: answered 2026-12-01. One token, self-asserted identity. P22 stores a required `verifier_id` string and needs no second table; per-user auth is deferred, not forgotten (R11).
+6. Citation scheme, owner `backend`. `src/` and `tests/` carry 141 `anchor line N` citations pointing at this document's line numbers. Nothing reads the plan at runtime, so an in-place amendment breaks no test, but every edit drifts the pointers. Two options, one decision: a mechanical refresh of all 141 citations once this revision lands, or a migration of the citations to heading-based references so the next amendment costs nothing. The second stops the drift; the first is one pass and pays it again next time.
 
 ## Blockers
 

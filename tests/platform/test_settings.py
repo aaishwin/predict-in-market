@@ -24,6 +24,15 @@ ROUND_TRIP_CODE = (
 
 BIND_HOST_CODE = "from pme.platform.settings import settings\nprint(settings.api_bind_host)\n"
 
+# Anchor's PARTITION INTERVAL AND RETENTION block (lines 258-267) plus plan D-P4-02:
+# these three windows are what partition maintenance drops past, so each default is
+# pinned to the anchor's number rather than left to drift back to a smaller one.
+RETENTION_DEFAULTS = [
+    ("RETENTION_DAYS_BOOK_INDEX", "retention_days_book_index", "90"),
+    ("RETENTION_DAYS_TRADE", "retention_days_trade", "365"),
+    ("RETENTION_DAYS_EDGE_LADDER", "retention_days_edge_ladder", "90"),
+]
+
 
 def run_child(
     env: dict[str, str], code: str, cwd: pathlib.Path
@@ -67,6 +76,9 @@ INVALID_VALUES = [
     # The only barrier on the read routes; empty or guessable is not "set".
     ("API_STATIC_TOKEN", ""),
     ("API_STATIC_TOKEN", "tooshort"),
+    # `ge=1` on every retention window: zero days would drop the partition a row was
+    # just written into, and a negative day count has no meaning.
+    *((key, bad) for key, _, _ in RETENTION_DEFAULTS for bad in ("0", "-1")),
 ]
 
 
@@ -123,6 +135,21 @@ def test_the_api_bind_host_comes_from_the_environment(tmp_path: pathlib.Path) ->
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "0.0.0.0", result.stdout
+
+
+@pytest.mark.parametrize(("key", "field", "days"), RETENTION_DEFAULTS)
+def test_retention_default_matches_the_anchors_window(
+    tmp_path: pathlib.Path, key: str, field: str, days: str
+) -> None:
+    """A default is only observable with the key absent, and `_env.py` sets all three."""
+    code = f"from pme.platform.settings import settings\nprint(settings.{field})\n"
+
+    result = run_child(child_env(**{key: None}), code, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == days, (
+        f"{key} default is {result.stdout.strip()}, the anchor says {days}"
+    )
 
 
 def test_main_passes_the_configured_bind_host_to_uvicorn(

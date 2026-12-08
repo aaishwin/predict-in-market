@@ -476,10 +476,18 @@ def test_a_crossed_book_is_flagged_and_the_bid_reaches_the_ask() -> None:
 # --- Age is measured against a supplied clock --------------------------------
 
 
-def test_age_ms_is_measured_from_receive_time_by_default() -> None:
+def test_age_ms_is_measured_from_receive_time_under_the_receive_basis() -> None:
+    """`RECEIVE` is opt-in, not the default: D-07 says receive time is not an age."""
     view = _assemble(age_basis="RECEIVE", ts_exchange_ms=1_000, ts_recv_ms=1_200, now_ms=1_500)
     assert view.age_basis == "RECEIVE"
     assert view.age_ms == 1_500 - 1_200
+
+
+def test_age_ms_is_measured_from_the_venue_timestamp_by_default() -> None:
+    """The default basis is the venue's own clock, so no caller has to remember it."""
+    view = _assemble(ts_exchange_ms=1_000, ts_recv_ms=1_200, now_ms=1_500)
+    assert view.age_basis == "VENUE"
+    assert view.age_ms == 1_500 - 1_000
 
 
 def test_age_ms_is_measured_from_the_venue_timestamp_under_the_venue_basis() -> None:
@@ -654,3 +662,48 @@ def test_a_delta_may_not_carry_a_negative_quantity() -> None:
 
 # `apply` does not exist: applying deltas, gap detection and the staleness state
 # machine are phase 14 (book.py module docstring). Nothing here mutates a book.
+
+
+# --- the default age basis is the venue's clock, not the transport's (audit finding 2) ----
+# D-07 (anchor line 164): receive time is not an age. A `RECEIVE` default let a payload with
+# no venue timestamp carry a transport age, and a transport age is small, so it passed every
+# freshness gate the venue's own silence should have failed.
+
+
+def test_a_view_built_without_an_age_basis_defaults_to_the_venue_clock() -> None:
+    """The default is the refusal-safe basis: omitting the field must not create a RECEIVE age.
+
+    A writer that forgets the column would otherwise store `RECEIVE` and the book would read
+    fresh for the length of the transport hop, whatever the venue said.
+    """
+    assert _view().age_basis == "VENUE"
+
+
+def test_assemble_view_defaults_to_the_venue_basis() -> None:
+    """`assemble_view` and `BookView` must agree on one default, or the pair disagrees."""
+    view = _assemble(ts_exchange_ms=1_000, ts_recv_ms=1_200, now_ms=1_500)
+
+    assert view.age_basis == "VENUE"
+    assert view.age_ms == 500
+
+
+def test_a_payload_with_no_venue_timestamp_is_unverifiable_by_default() -> None:
+    """The finding, end to end: no `age_basis` passed, no venue timestamp, so no age.
+
+    Pre-fix this call returned `age_basis='RECEIVE'`, `age_ms=now - ts_recv_ms` and no
+    reason code, which is a silently fresh book measured against the wrong clock.
+    """
+    view = _assemble(ts_exchange_ms=None, ts_recv_ms=1_200, now_ms=1_500)
+
+    assert view.reason is ReasonCode.AGE_UNVERIFIABLE
+    assert view.age_ms is None
+    assert view.status is BookStatus.LIVE
+
+
+def test_an_explicit_receive_basis_still_measures_a_transport_age() -> None:
+    """The opt-in path is unchanged: `RECEIVE` measures from the receive time, by request."""
+    view = _assemble(age_basis="RECEIVE", ts_exchange_ms=None, ts_recv_ms=1_200, now_ms=1_500)
+
+    assert view.age_basis == "RECEIVE"
+    assert view.age_ms == 300
+    assert view.reason is None

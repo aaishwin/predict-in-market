@@ -9,7 +9,7 @@ import random
 
 import pytest
 
-from pme.platform.retry import RetryPolicy, parse_retry_after
+from pme.platform.retry import MAX_RETRY_AFTER_S, RetryPolicy, parse_retry_after
 
 
 def test_default_policy_schedules_one_delay_per_retry() -> None:
@@ -123,6 +123,59 @@ def test_a_non_finite_retry_after_falls_back_to_jitter() -> None:
 
     assert delays
     assert all(delay <= policy.max_delay_s for delay in delays)
+
+
+# --- the header is clamped, not trusted (audit finding 3) --------------------------------
+# A 429 carries no upper bound. `Retry-After: 86400` used to mean four sleeps of a day each,
+# so one venue bug silenced capture for four days and the cost was paid in missing frames,
+# which are the irreplaceable asset (D-04).
+
+
+def test_the_ceiling_is_300_seconds() -> None:
+    """The constant itself, pinned: a silent change to it is a change to the capture budget."""
+    assert MAX_RETRY_AFTER_S == 300.0
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("86400", 300.0),
+        ("1e9", 300.0),
+        ("300", 300.0),
+        ("300.5", 300.0),
+        ("299.9", 299.9),
+        ("-2", 0.0),
+        ("inf", None),
+    ],
+)
+def test_parse_retry_after_is_clamped_to_the_ceiling(raw: str, expected: float | None) -> None:
+    """Above `MAX_RETRY_AFTER_S` the value is clamped, never passed through.
+
+    `inf` is still `None` -- unparseable, so the jittered backoff applies -- because a
+    clamp of `inf` would mean a full 300 s wait on a header no venue meant to send.
+    """
+    assert parse_retry_after(raw) == expected
+
+
+def test_a_clamped_retry_after_cannot_sleep_more_than_the_ceiling_per_retry() -> None:
+    """The clamp survives the policy: one day per retry becomes at most 300 s per retry."""
+    policy = RetryPolicy(max_attempts=5)
+
+    delays = policy.schedule(retry_after_s=parse_retry_after("86400"))
+
+    assert len(delays) == 4
+    assert max(delays) <= MAX_RETRY_AFTER_S
+    assert sum(delays) <= MAX_RETRY_AFTER_S * policy.max_attempts
+
+
+def test_a_huge_header_costs_a_bounded_capture_outage() -> None:
+    """The defect's cost, executed: pre-fix `86400` gave four days of silence in total."""
+    policy = RetryPolicy()
+    clamped = sum(policy.schedule(retry_after_s=parse_retry_after("86400")))
+    pre_fix = sum(policy.schedule(retry_after_s=float("86400")))
+
+    assert clamped <= 1_200.0
+    assert pre_fix == 345_600.0, "the pre-fix total is what the ceiling exists to prevent"
 
 
 @pytest.mark.parametrize(

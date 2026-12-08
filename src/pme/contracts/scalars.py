@@ -45,7 +45,10 @@ def _read_decimal(text: str) -> Decimal | Refusal:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"not a decimal: {stripped!r}")
     if not value.is_finite():
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"non-finite decimal: {stripped!r}")
-    if value.adjusted() > _MAX_ADJUSTED_EXPONENT:
+    # `value` guards the zero case: `Decimal("0E+20").adjusted()` is 20, but zero has no
+    # magnitude, so a bound on the exponent would refuse a legitimate 0 written with a padding
+    # exponent. Anchor line 567 names "validators too strict and rejecting real payloads".
+    if value and value.adjusted() > _MAX_ADJUSTED_EXPONENT:
         return Refusal(
             reason=ReasonCode.TICK_OFF_GRID,
             detail=(
@@ -76,6 +79,15 @@ def parse_fixed(text: str, quantum: int) -> int | Refusal:
         return Refusal(
             reason=ReasonCode.TICK_OFF_GRID,
             detail=f"{text!r} is not a multiple of 1/{quantum}",
+        )
+    # A value below the decimal context's Etiny underflows to exact zero, and `0` is its own
+    # integral value, so the grid test above cannot see it: `parse_count_micros("1E-1000030")`
+    # returned `0` for a count the venue never sent. `quantity.py` is explicit that a value the
+    # engine cannot vouch for is a `Refusal`, never a zero.
+    if scaled == 0 and value != 0:
+        return Refusal(
+            reason=ReasonCode.TICK_OFF_GRID,
+            detail=f"{text!r} is too small for 1/{quantum} and would scale to 0",
         )
     return int(scaled)
 
@@ -155,7 +167,7 @@ def parse_venue_float(value: float | int | str | Decimal) -> int:
     # history point, so it is refused here rather than scaled into a wrong micro.
     # The message names the exponent, never `value`: a repr of a large int hits the
     # same 4300-digit limit it is meant to report.
-    if decimal.adjusted() > _MAX_ADJUSTED_EXPONENT:
+    if decimal and decimal.adjusted() > _MAX_ADJUSTED_EXPONENT:
         raise ValueError(f"venue number magnitude is out of range: exponent {decimal.adjusted()}")
     scaled = decimal * _MICROS
     return int(scaled.to_integral_value(rounding=ROUND_HALF_EVEN))

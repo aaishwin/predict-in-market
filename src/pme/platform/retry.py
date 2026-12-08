@@ -10,12 +10,19 @@ import math
 import random
 from dataclasses import dataclass
 
+# The longest a venue may ask this client to wait. A 429 carries no upper bound, so
+# `Retry-After: 86400` would otherwise silence capture for a day per retry; above this
+# ceiling the local jittered backoff takes over instead.
+MAX_RETRY_AFTER_S = 300.0
+
 
 def parse_retry_after(value: str | None) -> float | None:
     """Seconds from a Retry-After value, or None when absent or unparseable.
 
     A non-finite value (`inf`, `nan`) is treated as unparseable: returning it would
-    hand the caller an unbounded sleep and turn a bounded policy into a hang.
+    hand the caller an unbounded sleep and turn a bounded policy into a hang. A finite
+    value above `MAX_RETRY_AFTER_S` is clamped to it for the same reason: a venue bug
+    must not be able to stop capture for longer than the ceiling.
     """
     if value is None:
         return None
@@ -25,7 +32,7 @@ def parse_retry_after(value: str | None) -> float | None:
         return None
     if not math.isfinite(seconds):
         return None
-    return max(0.0, seconds)
+    return min(max(0.0, seconds), MAX_RETRY_AFTER_S)
 
 
 @dataclass(frozen=True)
@@ -51,10 +58,15 @@ class RetryPolicy:
         """
         source = rng or random
         delays: list[float] = []
-        for attempt in range(1, self.max_attempts):
+        # Doubled in place, not `base * 2 ** (attempt - 1)`: the exponent form builds an int
+        # first, so `max_attempts >= 1030` raised `OverflowError: int too large to convert to
+        # float` before any delay was returned. `min` clamps the doubling at `max_delay_s`,
+        # and an overflow to `inf` is clamped by the same call.
+        ceiling = self.base_delay_s
+        for _ in range(1, self.max_attempts):
             if retry_after_s is not None:
                 delays.append(retry_after_s)
                 continue
-            ceiling: float = min(self.max_delay_s, self.base_delay_s * 2 ** (attempt - 1))
-            delays.append(source.uniform(0.0, ceiling))
+            delays.append(source.uniform(0.0, min(self.max_delay_s, ceiling)))
+            ceiling *= 2.0
         return delays

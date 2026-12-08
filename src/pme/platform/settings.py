@@ -49,9 +49,13 @@ class Settings(BaseSettings):
     opportunity_decay_floor_micros: int = Field(gt=0)
     fill_risk_micros: int = Field(gt=0)
 
-    retention_days_book_index: int = Field(default=7, ge=1)
-    retention_days_trade: int = Field(default=30, ge=1)
-    retention_days_edge_ladder: int = Field(default=30, ge=1)
+    # The drop window partition maintenance applies, from the anchor's PARTITION
+    # INTERVAL AND RETENTION block (lines 259-263): 90 / 365 / 90. `book_snapshot_index`
+    # is the only index into depth, and depth itself lives in the object store (D-03),
+    # so a short book window destroys the only pointer to a month of it.
+    retention_days_book_index: int = Field(default=90, ge=1)
+    retention_days_trade: int = Field(default=365, ge=1)
+    retention_days_edge_ladder: int = Field(default=90, ge=1)
 
     # The only barrier on the read routes (anchor line 438), so it fails closed on
     # absence, on an empty value and on a token short enough to guess.

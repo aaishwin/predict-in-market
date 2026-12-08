@@ -9,12 +9,14 @@ description = "Cross-venue prediction-market mispricing engine"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.20.1",
     "fastapi>=0.115",
     "prometheus-client>=0.21",
     "psycopg[binary]>=3.2",
     "pydantic>=2.11",
     "pydantic-settings>=2.7",
     "redis>=5.2",
+    "sqlalchemy>=2.0",
     "structlog>=25.1",
     "uvicorn>=0.34",
 ]
@@ -53,6 +55,12 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+# `alembic/env.py` sits outside `src` and `tests`, so ruff cannot infer that `pme` is this
+# project's package from the `src` layout alone; without this it sorts `pme.store.schema`
+# as a third-party import.
+[tool.ruff.lint.isort]
+known-first-party = ["pme"]
+
 [tool.mypy]
 files = ["src"]
 strict = true
@@ -67,4 +75,7 @@ venv = ".venv"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integration: needs Postgres and Redis reachable"]
+markers = [
+    "integration: needs Postgres and Redis reachable",
+    "postgres: needs only Postgres reachable",
+]

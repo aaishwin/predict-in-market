@@ -34,9 +34,11 @@ _VALID: dict[str, str] = {
     "LADDER_CLIP_BASIS": "contract",
     "OPPORTUNITY_DECAY_FLOOR_MICROS": "1000",
     "FILL_RISK_MICROS": "5000",
-    "RETENTION_DAYS_BOOK_INDEX": "7",
-    "RETENTION_DAYS_TRADE": "30",
-    "RETENTION_DAYS_EDGE_LADDER": "30",
+    # The anchor's windows (lines 259-263). The fixture mirrors `.env.example`: a value
+    # here is what every other test sees, and a shorter one is a live drop policy.
+    "RETENTION_DAYS_BOOK_INDEX": "90",
+    "RETENTION_DAYS_TRADE": "365",
+    "RETENTION_DAYS_EDGE_LADDER": "90",
     "API_STATIC_TOKEN": "test-static-token",
     "LOG_LEVEL": "INFO",
     "SPILL_BUFFER_BYTES": "524288",

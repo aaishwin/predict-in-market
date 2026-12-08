@@ -60,6 +60,9 @@ def _trade(**overrides: Any) -> Trade:
         "qty_basis": QtyBasis.CONTRACT,
         "taker_side": "buy",
         "ts_recv_ms": 1_700_000_000_000,
+        # Required, and part of the idempotency key: a print with no venue id is not
+        # storable, so the helper supplies one and each test varies one other field.
+        "venue_trade_id": "trade-0001",
     }
     fields.update(overrides)
     return Trade(**fields)
@@ -253,3 +256,67 @@ def test_the_69_sentinel_fixture_builds_a_resolution_with_no_price() -> None:
     assert resolution.symmetric_payout is payload["symmetric_payout_observed"]
     assert resolution.symmetric_payout is False
     assert resolution.status == "resolved"
+
+
+# --- the contract refuses what the schema refuses (audit findings 4 and 11) ---------------
+# A contract that accepts a row the `NOT NULL` column or the `CHECK` rejects moves the
+# failure from validation into an ingest batch, where it surfaces as a `CheckViolation`
+# inside a transaction holding rows nobody can attribute.
+
+
+def test_a_trade_with_no_venue_trade_id_is_refused() -> None:
+    """`trade.venue_trade_id` is `NOT NULL` and part of the idempotency key.
+
+    Pre-fix the field was `str | None = None`, so a print validated here and died on
+    `INSERT`. The key check is also the reason a blank id is refused: `min_length=1`.
+    """
+    with pytest.raises(ValidationError):
+        _trade(venue_trade_id=None)
+
+
+def test_a_trade_with_an_empty_venue_trade_id_is_refused() -> None:
+    """An empty string satisfies `NOT NULL` and is not an idempotency key."""
+    with pytest.raises(ValidationError):
+        _trade(venue_trade_id="")
+
+
+def test_a_trade_with_a_venue_trade_id_still_builds() -> None:
+    """The fix refuses absence, not the field."""
+    assert _trade(venue_trade_id="trade-0001").venue_trade_id == "trade-0001"
+
+
+@pytest.mark.parametrize("price", [-1, 1_000_001])
+def test_a_proposed_price_outside_the_column_check_is_refused(price: int) -> None:
+    """The column carries `CHECK ... BETWEEN 0 AND 1000000`; the contract mirrors it."""
+    with pytest.raises(ValidationError):
+        _resolution(proposed_price=price)
+
+
+@pytest.mark.parametrize("price", [0, 500_000, 1_000_000])
+def test_a_proposed_price_inside_the_column_check_is_accepted(price: int) -> None:
+    """Both bounds are inclusive, and 0 is a price rather than an absence."""
+    assert _resolution(proposed_price=price).proposed_price == price
+
+
+def test_a_proposed_price_of_69_is_still_the_unset_sentinel() -> None:
+    """The bounds must not swallow the sentinel: `69` decodes to `None`, not to a price."""
+    assert _resolution(proposed_price=UNSET_PROPOSED_PRICE).proposed_price is None
+    assert _resolution(proposed_price="69").proposed_price is None
+
+
+def test_a_boolean_proposed_price_is_still_refused() -> None:
+    """`strict=True` keeps `True` from becoming a 1-micro price; `bool` is not an int here."""
+    with pytest.raises(ValidationError):
+        _resolution(proposed_price=cast(Any, True))
+
+
+def test_a_negative_settlement_timestamp_is_refused() -> None:
+    """`observed_at_ms` is bounded, so the other timestamp on the row is bounded too."""
+    with pytest.raises(ValidationError):
+        _resolution(settlement_ts_ms=-1)
+
+
+def test_a_zero_settlement_timestamp_is_accepted_and_absent_stays_none() -> None:
+    """`0` is the epoch, not an absence; the field is optional only in the `None` sense."""
+    assert _resolution(settlement_ts_ms=0).settlement_ts_ms == 0
+    assert _resolution().settlement_ts_ms is None

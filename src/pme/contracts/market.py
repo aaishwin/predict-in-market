@@ -16,6 +16,7 @@ cannot fire an amendment, which is what keeps the amendment signal meaningful.
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any, Literal, Self
 
@@ -71,9 +72,12 @@ class MarketVersion(BaseModel):
     @model_validator(mode="after")
     def _outcome_indices_are_unique(self) -> Self:
         """Two outcomes at one index is a broken market, and it would hash silently."""
-        indices = [outcome.index for outcome in self.outcomes]
-        if len(set(indices)) != len(indices):
-            duplicated = sorted({index for index in indices if indices.count(index) > 1})
+        # `Counter`, not `indices.count(...)` per element: `outcomes` is venue input, so a
+        # list-only spelling of this test is O(n^2) on a value the venue chooses (measured:
+        # 8k outcomes = 399 ms, four times per doubling). One pass, same message.
+        counts = Counter(outcome.index for outcome in self.outcomes)
+        duplicated = sorted(index for index, count in counts.items() if count > 1)
+        if duplicated:
             raise ValueError(f"outcome index appears more than once: {duplicated}")
         return self
 

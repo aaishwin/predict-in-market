@@ -18,6 +18,8 @@ Podman with the compose plugin):
 ```bash
 docker compose up -d --wait    # exits 0 only when all four services are healthy
 uv sync
+uv run alembic upgrade head            # POSTGRES_DSN in the environment
+uv run python -m pme.store.partitions  # today's and tomorrow's partitions
 uv run python -m pme.api       # uvicorn on 127.0.0.1:8000, JSON logs
 uv run pytest
 uv run lint-imports
@@ -27,6 +29,12 @@ uv run ruff check .
 
 `uv run pytest` passes with no containers running: the integration tests skip when
 Postgres and Redis are unreachable.
+
+`alembic upgrade head` and the partition step are both part of a deploy, not optional
+follow-ups: the four `dt`-partitioned parents start childless, and an `INSERT` with no
+partition fails with "no partition of relation … found for row". The partition step
+creates today's and tomorrow's, so it needs to run at least daily (see the cron line in
+`deploy/backup.md`).
 
 `uv run python -m pme.api` refuses to start until the five fail-closed settings and
 `API_STATIC_TOKEN` are set. `.env.example` lists every setting; copy it to `.env` and
@@ -159,3 +167,11 @@ before Phase 29 freezes the API.
 
 - The restore drill drops its `restore_probe` table on success, so running it against
   the dev stack no longer leaves 5000 rows in `pme` and in every later backup.
+
+- Plan task 1 puts `plan_window`'s create span at "oldest existing or now". The span now
+  starts at the earliest of the two, so a hand-created child in the future can no longer
+  push the start past today and leave the current partition missing.
+
+- `BookView.age_basis` and `assemble_view` default to `VENUE`, and `book_head.age_basis`
+  defaults to `'VENUE'` from revision 0003. D-07 says receive time is not an age, so the
+  default must not be the basis that makes the freshness gate vacuous.

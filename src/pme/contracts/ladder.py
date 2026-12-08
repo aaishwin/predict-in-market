@@ -130,18 +130,19 @@ def ladder_refusal(ladder: EdgeLadder) -> Refusal | None:
     has no row-level refusal.
 
     Mixed reasons across rungs is a contract violation, not a state: the caller
-    built the row wrong.
+    built the row wrong. That check runs before the partial-row return, because
+    `L2` refused for `FEE_UNKNOWN` cannot leave `L3` refused for something else.
     """
 
     refused = [rung for rung in ladder.rungs if rung.status == RungStatus.NOT_COMPUTED]
     if not refused:
         return None
-    if len(refused) != len(ladder.rungs):
-        return None
     reasons = {rung.reason for rung in refused}
     if len(reasons) != 1:
         codes = sorted(reason.value for reason in reasons if reason)
-        raise ValueError(f"row-level refusal must carry one code, got {codes}")
+        raise ValueError(f"a refused rung set must carry one code, got {codes}")
+    if len(refused) != len(ladder.rungs):
+        return None
     reason = refused[0].reason
     if not reason:  # pragma: no cover - Rung already forbids this
         raise ValueError("a refused rung always carries a reason")

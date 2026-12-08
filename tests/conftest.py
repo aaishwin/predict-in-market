@@ -42,13 +42,21 @@ def missing_services() -> list[str]:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Skip `integration` items when Postgres or Redis is unreachable (anchor line 517)."""
+    """Skip `integration` items when the services they need are unreachable (anchor line 517)."""
     integration_items = [item for item in items if "integration" in item.keywords]
     if not integration_items:
         return
     unavailable = missing_services()
     if not unavailable:
         return
-    skip = pytest.mark.skip(reason=f"service containers unreachable: {', '.join(unavailable)}")
     for item in integration_items:
-        item.add_marker(skip)
+        # A database test must not be gated on Redis: `postgres` items prove the schema and
+        # need port 5432 only. Gating them on the cache would skip the whole schema suite on
+        # a machine that has the database, and a skipped acceptance test proves nothing.
+        needed = ["postgres"] if "postgres" in item.keywords else list(SERVICE_PORTS)
+        missing = [name for name in needed if name in unavailable]
+        if not missing:
+            continue
+        item.add_marker(
+            pytest.mark.skip(reason=f"service containers unreachable: {', '.join(missing)}")
+        )

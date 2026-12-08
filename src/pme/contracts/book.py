@@ -52,7 +52,9 @@ class BookView(BaseModel):
     ts_exchange_ms: int | None = None
     ts_recv_ms: int = Field(ge=0)
     age_ms: int | None = None
-    age_basis: AgeBasis = "RECEIVE"
+    # D-07: receive time is not an age, so the safe default is the venue's own clock. A
+    # payload with no venue timestamp then reads `AGE_UNVERIFIABLE`, not age 0.
+    age_basis: AgeBasis = "VENUE"
     crossed: bool = False
     source: BookSource = BookSource.KEYFRAME
     reason: ReasonCode | None = None
@@ -160,7 +162,7 @@ def assemble_view(
     ts_exchange_ms: int | None,
     ts_recv_ms: int,
     now_ms: int | None = None,
-    age_basis: AgeBasis = "RECEIVE",
+    age_basis: AgeBasis = "VENUE",
     source: BookSource = BookSource.KEYFRAME,
     status: BookStatus | None = None,
 ) -> BookView:

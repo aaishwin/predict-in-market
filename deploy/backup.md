@@ -38,7 +38,14 @@ Nightly full backup, `deploy/backup.sh`, run by cron or a scheduler on the host:
 
 ```cron
 15 3 * * * bash /path/to/repo/deploy/backup.sh >> /var/log/pme-backup.log 2>&1
+40 0 * * * cd /path/to/repo && uv run python -m pme.store.partitions >> /var/log/pme-partitions.log 2>&1
 ```
+
+Partition maintenance is the second line and it is not optional: it creates today's and
+tomorrow's partition for each of the four `dt`-partitioned parents and drops the ones
+past retention. A day it does not run is a day the capture `INSERT` fails with "no
+partition of relation … found for row". It needs the same fail-closed environment as the
+engine, because it reads `RETENTION_DAYS_*` from `Settings`.
 
 Both scripts are meant to carry the executable bit (`chmod +x deploy/*.sh` after a
 clone that lost the mode). Invoking them through `bash` works either way, so the

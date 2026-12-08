@@ -311,17 +311,18 @@ def test_a_row_refusal_implies_every_rung_is_not_computed(
     exist when no rung was attempted. A row with any computed rung reached the
     arithmetic and therefore has a per-rung explanation instead.
 
-    When every rung is refused the generator uses ONE shared code, because mixed
-    codes across a fully-refused row is a contract violation that `ladder_refusal`
-    raises on by design, not a state to generate.
+    The generator gives every refused rung ONE shared code, in a fully-refused row
+    and a partly-refused one alike: mixed codes across the refused rungs is a
+    contract violation that `ladder_refusal` raises on by design, not a state to
+    generate. `L2` refused for `FEE_UNKNOWN` cannot leave `L3` refused for something
+    else.
     """
-    all_refused = all(status is RungStatus.NOT_COMPUTED for status in statuses)
     rungs = []
-    for index, (status, reason, value) in enumerate(zip(statuses, reasons, values, strict=True)):
+    for index, (status, value) in enumerate(zip(statuses, values, strict=True)):
         if status is RungStatus.COMPUTED:
             rungs.append(computed_rung(index, value))
         else:
-            rungs.append(refused_rung(index, reasons[0] if all_refused else reason))
+            rungs.append(refused_rung(index, reasons[0]))
     ladder = build_ladder(tuple(rungs))
 
     refusal = ladder_refusal(ladder)
@@ -338,6 +339,57 @@ def test_mixed_reasons_across_a_fully_refused_row_raises() -> None:
 
     with pytest.raises(ValueError, match="one code"):
         ladder_refusal(build_ladder(tuple(rungs)))
+
+
+# --- a partly-refused row with mixed reasons is still a contract violation (finding 5) ----
+# The one-code check used to sit after the partial-row return, so a partly-refused row was
+# answered `None` before the reasons were ever compared. `L2` refused for `FEE_UNKNOWN`
+# beside `L3` refused for `STALE_BOOK` then read as "no refusal at all", which is the one
+# answer that is certainly wrong: the row reached neither the arithmetic nor a guard.
+
+
+def test_mixed_reasons_across_a_partly_refused_row_raise() -> None:
+    """The finding, exactly: L0/L1 computed, L2 and L4 `FEE_UNKNOWN`, L3 `STALE_BOOK`.
+
+    Pre-fix this returned `None`. `None` means "the row reached the rungs", so the row's
+    two different refusals were reported as no refusal.
+    """
+    rungs = [
+        computed_rung(0, 250),
+        computed_rung(1, 120_000),
+        refused_rung(2, ReasonCode.FEE_UNKNOWN),
+        refused_rung(3, ReasonCode.STALE_BOOK),
+        refused_rung(4, ReasonCode.FEE_UNKNOWN),
+    ]
+    ladder = build_ladder(tuple(rungs))
+
+    with pytest.raises(ValueError, match="one code"):
+        ladder_refusal(ladder)
+
+
+def test_a_partly_refused_row_with_one_shared_code_is_not_a_row_refusal() -> None:
+    """The partial-row answer that must survive the fix: one code, so `None`.
+
+    `L1` computed means the row reached the arithmetic, so no row-level guard fired and
+    the refusal belongs to the rung, not the row.
+    """
+    rungs = [computed_rung(0, 250)] + [
+        refused_rung(index, ReasonCode.FEE_UNKNOWN) for index in range(1, RUNG_COUNT)
+    ]
+
+    assert ladder_refusal(build_ladder(tuple(rungs))) is None
+
+
+def test_a_fully_refused_row_with_one_shared_code_is_still_a_row_refusal() -> None:
+    """And the full-row answer: one code on every rung is the guard's own refusal."""
+    ladder = build_ladder(
+        tuple(refused_rung(index, ReasonCode.FEE_UNKNOWN) for index in range(RUNG_COUNT))
+    )
+
+    refusal = ladder_refusal(ladder)
+
+    assert isinstance(refusal, Refusal)
+    assert refusal.reason is ReasonCode.FEE_UNKNOWN
 
 
 # --------------------------------------------------------------------------- #

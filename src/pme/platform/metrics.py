@@ -8,7 +8,13 @@ from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 ws_reconnects_total = Counter("ws_reconnects_total", "Websocket reconnects", ["venue"])
 seq_gap_total = Counter(
-    "seq_gap_total", "Detected sequence gaps in a venue stream", ["venue", "market_id"]
+    # `venue` only. Anchor line 416 asks for a panel and an alert on "any increase in 5 min",
+    # and neither groups by market, while a `market_id` label makes this counter one permanent
+    # series per market — ~15k of them, on a counter that never evicts. The per-market
+    # attribution lives in the logs, which carry `market_id` (anchor line 430).
+    "seq_gap_total",
+    "Detected sequence gaps in a venue stream",
+    ["venue"],
 )
 contract_validation_failures_total = Counter(
     "contract_validation_failures_total",

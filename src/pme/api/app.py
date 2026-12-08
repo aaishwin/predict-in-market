@@ -37,7 +37,10 @@ from pme.platform.settings import settings
 # method outside this set is reported as "other".
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
-app = FastAPI(title="pme", version="0.1.0")
+# The generated docs and schema are disabled: every operator read route is behind the
+# static token, and `/openapi.json` would hand an unauthenticated caller the whole
+# surface the token exists to guard.
+app = FastAPI(title="pme", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(read_router)
 
 

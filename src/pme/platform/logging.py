@@ -7,15 +7,17 @@ arriving as a plain string is not a `SecretStr` at all.
 
 Scope, stated so nobody relies on more: redaction works on field names (a fixed
 secret-key set, matched after lowercasing and `_` to `-`) and on values that expose
-`get_secret_value()`, recursively through dicts and lists. It does not scan free text,
-so a caller that interpolates header material into a message
+`get_secret_value()`, recursively through every `Mapping`, `set`, `frozenset`, `list` and
+`tuple`. A container it cannot rebuild is rebuilt as a list or a tuple, never dropped: a
+redaction processor that loses the log line has failed the thing it exists for. It does not
+scan free text, so a caller that interpolates header material into a message
 (`log.info(f"retry with {headers}")`) still leaks it. Pass header material as a dict or
 a field, never as a formatted string.
 """
 
 import logging
 import sys
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from typing import Any
 
 import structlog
@@ -46,13 +48,69 @@ def _normalise(key: object) -> str:
     return str(key).lower().replace("_", "-")
 
 
+def _hashable(value: Any) -> Any:
+    """A hashable stand-in for a masked member that has to stay inside a `set`.
+
+    A masked mapping is a plain `dict` and a masked sequence can be a `list`; neither can sit
+    in a set, so rebuilding the set raised `TypeError: unhashable type` and dropped the whole
+    log line. Unhashable containers become tuples of the same masked content, which keeps the
+    redaction and gives up only the container type.
+    """
+    if isinstance(value, Mapping):
+        return tuple((key, _hashable(item)) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return tuple(_hashable(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_hashable(item) for item in value)
+    try:
+        hash(value)
+    except (TypeError, ValueError):
+        # An unhashable leaf: a `bytearray`, a `deque`, a live view. `hash()` is the only
+        # reliable test -- `memoryview` over a writeable buffer raises `ValueError`, not
+        # `TypeError`, so an `isinstance` list kept missing shapes (`deque`, `dict_keys`, a
+        # writable `memoryview`). `repr` is a hashable stand-in that keeps the line; the
+        # redaction above it already happened.
+        return repr(value)
+    return value
+
+
 def _mask(value: Any) -> Any:
     if hasattr(value, "get_secret_value"):
         return REDACTED
-    if isinstance(value, MutableMapping):
+    # `Mapping`, not `MutableMapping`: a read-only view (a proxy, a frozen dict) carries the
+    # same header material, and narrowing to mutable ones walked straight past it.
+    if isinstance(value, Mapping):
         return {key: _mask_for_key(key, item) for key, item in value.items()}
+    # A set is not a sequence, so it was never traversed: header material passed as a
+    # `frozenset` reached the renderer verbatim. `type(value)(...)` keeps set vs frozenset.
+    if isinstance(value, (set, frozenset)):
+        masked = [_mask(item) for item in value]
+        try:
+            return type(value)(masked)
+        except TypeError:
+            # A member that masked to a dict, list or set is unhashable, so `_hashable` gives
+            # it a tuple form. Without this the `except` re-raised the same `TypeError` one
+            # level down and the line was lost anyway.
+            return type(value)(_hashable(item) for item in masked)
     if isinstance(value, (list, tuple)):
-        return type(value)(_mask(item) for item in value)
+        masked = [_mask(item) for item in value]
+        if hasattr(value, "_fields"):
+            # A namedtuple is built from positional fields, not an iterable, so
+            # `type(value)(_mask(...) for ...)` raised `TypeError` and killed the whole log
+            # call rather than redacting it. `_fields` is the namedtuple marker.
+            try:
+                return type(value)(*masked)
+            except TypeError:
+                # `_fields` is only a hint: a list subclass can carry it, and a namedtuple
+                # whose `__new__` wants an argument that is not a field cannot be rebuilt.
+                return masked
+        try:
+            return type(value)(masked)
+        except TypeError:
+            # A tuple subclass whose `__new__` takes N positional args and exposes no
+            # `_fields` cannot be rebuilt from one iterable. A list keeps the redacted
+            # values instead of dropping the log line, which is the worse failure.
+            return masked
     return value
 
 
