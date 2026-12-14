@@ -1,9 +1,3 @@
-"""`Quantified` and `Refusal`: the two shapes every number in the engine carries.
-
-A quantity without a basis is a bare number, and a refusal without a detail is a
-code with no evidence. Both are rejected at construction, not at use.
-"""
-
 from typing import Any
 
 import pytest
@@ -52,7 +46,6 @@ def test_assert_same_basis_with_no_arguments_does_not_raise() -> None:
 
 
 def test_quantified_rejects_a_string_value_rather_than_coercing_it() -> None:
-    # `Any` because the whole point is to hand the field a type it must reject.
     bad_value: Any = "10"
     with pytest.raises(ValidationError):
         Quantified(value=bad_value, unit=Unit.MICROS, qty_basis=QtyBasis.CONTRACT)

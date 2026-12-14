@@ -1,0 +1,24 @@
+{
+  "markets": [
+    {
+      "id": "559651",
+      "question": "Xi Jinping out before 2027?",
+      "conditionId": "0xa467b14d51f01b957109d9cbb1d6c124fab2a089d52ed8f471d23c2812e743b7",
+      "slug": "xi-jinping-out-before-2027",
+      "endDate": "2027-01-01T04:59:00Z",
+      "description": "This market will resolve to \"Yes\" if China's General Secretary of the Communist Party, Xi Jinping, is removed from power for any length of time between July 3, 2025, and December 31, 2026, 11:59 PM ET. Otherwise, this market will resolve to \"No\".",
+      "groupItemTitle": "",
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0.0115\", \"0.9885\"]",
+      "clobTokenIds": "[\"32338220190071351435772801779725302244575775216413325951443816017994629993401\", \"25659310674993675562345759665114759892400026242514633218387667107987341231962\"]",
+      "umaResolutionStatuses": "[]",
+      "clobRewards": [],
+      "closed": false,
+      "acceptingOrders": true,
+      "orderMinSize": 5,
+      "orderPriceMinTickSize": 0.001,
+      "negRisk": false,
+      "version": "v1"
+    }
+  ]
+}

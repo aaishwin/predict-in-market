@@ -1,10 +1,3 @@
-"""The ladder row: a number or an explicit refusal, never a silent zero.
-
-Anchor lines 318 (row-level guards run once per row), 330-347 (the five rungs and
-their units), 535 (`fill_risk_micros` is never 0) and 977 (a quantity carries its
-basis). Every case below is one behaviour, so a failure names the rule that broke.
-"""
-
 from typing import Any
 
 import pytest
@@ -29,13 +22,10 @@ from pme.contracts import (
 
 RUNG_COUNT = 5
 CLIP = 100
-# One cent per contract, matching worked example A's L4 below. The registry
-# default of 5_000 is a different scenario, not this one.
 FILL_RISK_MICROS = 10_000
 
 
 def computed_rung(index: int, value: int) -> Rung:
-    """A solved rung. Rung 0 is a rate in bps, rungs 1-4 are totals in micros."""
     return Rung(
         value=value,
         unit=Unit.BPS if index == 0 else Unit.MICROS,
@@ -45,7 +35,6 @@ def computed_rung(index: int, value: int) -> Rung:
 
 
 def refused_rung(index: int, reason: ReasonCode) -> Rung:
-    """A refusal. No value, and a reason the reader can act on."""
     return Rung(
         value=None,
         unit=Unit.BPS if index == 0 else Unit.MICROS,
@@ -56,7 +45,6 @@ def refused_rung(index: int, reason: ReasonCode) -> Rung:
 
 
 def build_ladder(rungs: Any, **overrides: Any) -> EdgeLadder:
-    """A complete row. `rungs` is `Any` because malformed lengths are under test."""
     fields: dict[str, Any] = {
         "pair_id": "pair-1",
         "direction": "D1",
@@ -78,13 +66,6 @@ def build_ladder(rungs: Any, **overrides: Any) -> EdgeLadder:
 
 
 def computed_ladder() -> EdgeLadder:
-    """Worked example A (anchor line 358), rung for rung.
-
-    `L0` is a rate over both mids and worked example A states no mids, so its bps
-    value is not part of this assertion; 0 keeps the row constructible. `L1`-`L4`
-    are the anchor's integers and `L4 = L3 - clip * fill_risk_micros` holds with
-    `clip = 100` and `fill_risk_micros = 10_000`.
-    """
     return build_ladder(
         (
             computed_rung(0, 0),
@@ -96,13 +77,7 @@ def computed_ladder() -> EdgeLadder:
     )
 
 
-# --------------------------------------------------------------------------- #
-# Worked example A: negative rung values are legal
-# --------------------------------------------------------------------------- #
-
-
 def test_worked_example_a_stores_negative_rungs() -> None:
-    """A losing ladder still stores its numbers. `-980_900` is data, not an error."""
     ladder = computed_ladder()
 
     assert ladder.rungs[3].value == -980_900
@@ -111,7 +86,6 @@ def test_worked_example_a_stores_negative_rungs() -> None:
 
 
 def test_worked_example_a_l4_follows_from_l3_and_fill_risk() -> None:
-    """`L4 = L3 - clip * fill_risk_micros` with no haircut assigned to this class."""
     ladder = computed_ladder()
 
     l3 = ladder.rungs[3].value
@@ -119,11 +93,6 @@ def test_worked_example_a_l4_follows_from_l3_and_fill_risk() -> None:
     assert l3 is not None
     assert l4 is not None
     assert l4 == l3 - CLIP * ladder.fill_risk_micros
-
-
-# --------------------------------------------------------------------------- #
-# A rung is a number XOR a refusal
-# --------------------------------------------------------------------------- #
 
 
 def test_not_computed_rung_rejects_a_value() -> None:
@@ -148,7 +117,6 @@ def test_computed_rung_requires_a_value() -> None:
 
 
 def test_not_computed_rung_requires_a_reason() -> None:
-    """An unknown cost is never zero, and never unexplained either."""
     with pytest.raises(ValidationError, match="requires a reason code"):
         Rung(
             value=None,
@@ -167,11 +135,6 @@ def test_computed_rung_rejects_a_reason() -> None:
             status=RungStatus.COMPUTED,
             reason=ReasonCode.NO_BOOK,
         )
-
-
-# --------------------------------------------------------------------------- #
-# Exactly five rungs
-# --------------------------------------------------------------------------- #
 
 
 def test_four_rungs_rejected() -> None:
@@ -200,13 +163,7 @@ def test_six_rungs_rejected() -> None:
         )
 
 
-# --------------------------------------------------------------------------- #
-# Units follow the scale (anchor line 341)
-# --------------------------------------------------------------------------- #
-
-
 def test_bps_on_a_total_rung_rejected() -> None:
-    """Nothing may be compared across the bps/micros scales (anchor line 341)."""
     rungs = list(computed_ladder().rungs)
     rungs[1] = Rung(
         value=1_000_000,
@@ -232,11 +189,6 @@ def test_micros_on_the_rate_rung_rejected() -> None:
         build_ladder(tuple(rungs))
 
 
-# --------------------------------------------------------------------------- #
-# One basis per row (anchor line 977)
-# --------------------------------------------------------------------------- #
-
-
 def test_rung_basis_must_equal_clip_basis() -> None:
     rungs = list(computed_ladder().rungs)
     rungs[1] = Rung(
@@ -251,21 +203,14 @@ def test_rung_basis_must_equal_clip_basis() -> None:
 
 
 def test_zero_fill_risk_rejected() -> None:
-    """Anchor line 535: a zero here inflates L4, so it is rejected, not defaulted."""
     with pytest.raises(ValidationError):
         build_ladder(computed_ladder().rungs, fill_risk_micros=0)
 
 
 def test_clip_carries_its_basis() -> None:
-    """A 100-contract clip and a 100-share clip must not collide (anchor line 128)."""
     assert Clip(qty_micros=100, qty_basis=QtyBasis.CONTRACT) != Clip(
         qty_micros=100, qty_basis=QtyBasis.SHARE
     )
-
-
-# --------------------------------------------------------------------------- #
-# Row-level refusal (anchor line 318)
-# --------------------------------------------------------------------------- #
 
 
 def test_all_rungs_refused_by_one_code_is_a_row_refusal() -> None:
@@ -285,7 +230,6 @@ def test_all_rungs_computed_is_not_a_row_refusal() -> None:
 
 
 def test_mixed_rungs_is_not_a_row_refusal() -> None:
-    """One computed rung means the row reached the arithmetic, so no row-level guard fired."""
     rungs = list(computed_ladder().rungs)
     rungs[4] = refused_rung(4, ReasonCode.HAIRCUT_UNSET)
 
@@ -305,18 +249,6 @@ def test_mixed_rungs_is_not_a_row_refusal() -> None:
 def test_a_row_refusal_implies_every_rung_is_not_computed(
     statuses: list[RungStatus], reasons: list[ReasonCode], values: list[int]
 ) -> None:
-    """The implication runs one way only, and never the other.
-
-    Row-level guards short-circuit the whole row, so a row-level refusal can only
-    exist when no rung was attempted. A row with any computed rung reached the
-    arithmetic and therefore has a per-rung explanation instead.
-
-    The generator gives every refused rung ONE shared code, in a fully-refused row
-    and a partly-refused one alike: mixed codes across the refused rungs is a
-    contract violation that `ladder_refusal` raises on by design, not a state to
-    generate. `L2` refused for `FEE_UNKNOWN` cannot leave `L3` refused for something
-    else.
-    """
     rungs = []
     for index, (status, value) in enumerate(zip(statuses, values, strict=True)):
         if status is RungStatus.COMPUTED:
@@ -333,7 +265,6 @@ def test_a_row_refusal_implies_every_rung_is_not_computed(
 
 
 def test_mixed_reasons_across_a_fully_refused_row_raises() -> None:
-    """A contract violation, not a state: one guard refuses a row with one code."""
     rungs = list(refused_rung(index, ReasonCode.CROSSED_BOOK) for index in range(RUNG_COUNT))
     rungs[2] = refused_rung(2, ReasonCode.STALE_BOOK)
 
@@ -341,19 +272,7 @@ def test_mixed_reasons_across_a_fully_refused_row_raises() -> None:
         ladder_refusal(build_ladder(tuple(rungs)))
 
 
-# --- a partly-refused row with mixed reasons is still a contract violation (finding 5) ----
-# The one-code check used to sit after the partial-row return, so a partly-refused row was
-# answered `None` before the reasons were ever compared. `L2` refused for `FEE_UNKNOWN`
-# beside `L3` refused for `STALE_BOOK` then read as "no refusal at all", which is the one
-# answer that is certainly wrong: the row reached neither the arithmetic nor a guard.
-
-
 def test_mixed_reasons_across_a_partly_refused_row_raise() -> None:
-    """The finding, exactly: L0/L1 computed, L2 and L4 `FEE_UNKNOWN`, L3 `STALE_BOOK`.
-
-    Pre-fix this returned `None`. `None` means "the row reached the rungs", so the row's
-    two different refusals were reported as no refusal.
-    """
     rungs = [
         computed_rung(0, 250),
         computed_rung(1, 120_000),
@@ -368,11 +287,6 @@ def test_mixed_reasons_across_a_partly_refused_row_raise() -> None:
 
 
 def test_a_partly_refused_row_with_one_shared_code_is_not_a_row_refusal() -> None:
-    """The partial-row answer that must survive the fix: one code, so `None`.
-
-    `L1` computed means the row reached the arithmetic, so no row-level guard fired and
-    the refusal belongs to the rung, not the row.
-    """
     rungs = [computed_rung(0, 250)] + [
         refused_rung(index, ReasonCode.FEE_UNKNOWN) for index in range(1, RUNG_COUNT)
     ]
@@ -381,7 +295,6 @@ def test_a_partly_refused_row_with_one_shared_code_is_not_a_row_refusal() -> Non
 
 
 def test_a_fully_refused_row_with_one_shared_code_is_still_a_row_refusal() -> None:
-    """And the full-row answer: one code on every rung is the guard's own refusal."""
     ladder = build_ladder(
         tuple(refused_rung(index, ReasonCode.FEE_UNKNOWN) for index in range(RUNG_COUNT))
     )
@@ -390,11 +303,6 @@ def test_a_fully_refused_row_with_one_shared_code_is_still_a_row_refusal() -> No
 
     assert isinstance(refusal, Refusal)
     assert refusal.reason is ReasonCode.FEE_UNKNOWN
-
-
-# --------------------------------------------------------------------------- #
-# Paper fills: a simulated fill or an explicit rejection
-# --------------------------------------------------------------------------- #
 
 
 def paper_fill(**overrides: Any) -> PaperFill:
@@ -424,12 +332,10 @@ def test_paper_fill_accepts_a_reject_reason() -> None:
 
 
 def test_paper_fill_leg_zero_rejected() -> None:
-    """Legs are 1-based, so 0 is not a leg."""
     with pytest.raises(ValidationError):
         paper_fill(leg=0)
 
 
 def test_paper_fill_price_above_one_dollar_rejected() -> None:
-    """A price above 1_000_000 micros is not a probability."""
     with pytest.raises(ValidationError):
         paper_fill(price_micros=1_000_001)

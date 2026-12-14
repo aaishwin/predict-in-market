@@ -1,18 +1,3 @@
-"""The bronze key layout (plan Task 5): hostile names, the round trip, and UTC arithmetic.
-
-Three things are load-bearing here and each has its own section:
-
-* a venue or channel name is a **path segment**, so the test is that a hostile one is
-  refused outright — never sanitised into something that would write one venue's bytes
-  under another venue's prefix;
-* `parse_key(object_key(...))` is the **oracle** for the layout: a writer whose reader
-  cannot recover its inputs cannot be replayed;
-* `dt_hour` is **UTC by construction**, so it must agree with `datetime` in UTC for every
-  input and must not move when the process timezone does.
-
-Nothing here imports `pme.store` or needs a database: the module under test is pure.
-"""
-
 import datetime
 import os
 import re
@@ -31,8 +16,6 @@ DT = datetime.date(2026, 3, 2)
 EPOCH = 7
 _EPOCH_MOMENT = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
 
-# Every shape the plan names, plus the neighbours a sanitizer would happily accept:
-# a backslash, a newline, a space, a leading separator and an uppercase spelling.
 HOSTILE_NAMES = [
     "..",
     "../x",
@@ -58,7 +41,6 @@ HOSTILE_NAMES = [
 
 
 def _key(**overrides: object) -> str:
-    """A valid key, with the named arguments replaced."""
     kwargs: dict[str, object] = {
         "prefix": PREFIX,
         "venue": "kalshi",
@@ -73,11 +55,7 @@ def _key(**overrides: object) -> str:
 
 
 def _ms(moment: datetime.datetime) -> int:
-    """Whole epoch milliseconds of an aware UTC moment."""
     return (moment - _EPOCH_MOMENT) // datetime.timedelta(milliseconds=1)
-
-
-# --- the layout string itself ----------------------------------------------------------
 
 
 def test_the_key_is_the_documented_layout() -> None:
@@ -101,12 +79,8 @@ def test_a_malformed_prefix_is_refused(prefix: str) -> None:
         _key(prefix=prefix)
 
 
-# --- hostile names: the path-traversal boundary ----------------------------------------
-
-
 @pytest.mark.parametrize("name", HOSTILE_NAMES)
 def test_a_hostile_name_is_refused_as_venue_and_as_channel(name: str) -> None:
-    """Never sanitised: `../x` must not become `x`, or the key escapes the prefix."""
     with pytest.raises(ValueError):
         _key(venue=name)
     with pytest.raises(ValueError):
@@ -115,7 +89,6 @@ def test_a_hostile_name_is_refused_as_venue_and_as_channel(name: str) -> None:
 
 @given(st.text(max_size=80))
 def test_no_accepted_name_can_escape_the_prefix(name: str) -> None:
-    """Over arbitrary text: either a refusal, or a name that is one whole segment."""
     try:
         key = _key(venue=name)
     except ValueError:
@@ -146,13 +119,10 @@ def test_the_error_names_the_value_and_the_rule() -> None:
 
 
 def test_a_long_hostile_name_is_truncated_in_the_error() -> None:
-    """A 1 MB name must not become a 1 MB log line."""
     with pytest.raises(ValueError) as caught:
         _key(venue="A" * 100_000)
     assert len(str(caught.value)) < 500
 
-
-# --- the round trip --------------------------------------------------------------------
 
 _NAMES = st.builds(
     lambda first, rest: first + rest,
@@ -203,24 +173,23 @@ def test_the_key_round_trips(
 @pytest.mark.parametrize(
     "mangle",
     [
-        lambda key: key.replace("/hour=05", ""),  # missing segment
-        lambda key: key.replace("/hour=05", "/hour=05/extra=1"),  # extra segment
-        lambda key: key.replace("venue=", "venu="),  # wrong literal tag
-        lambda key: key.replace("hour=05", "hour=24"),  # hour out of range
-        lambda key: key.replace("hour=05", "hour=5"),  # hour not two digits
-        # Escaped, not literal: an Arabic-Indic zero and five are `\d` but not `[0-9]`.
+        lambda key: key.replace("/hour=05", ""),
+        lambda key: key.replace("/hour=05", "/hour=05/extra=1"),
+        lambda key: key.replace("venue=", "venu="),
+        lambda key: key.replace("hour=05", "hour=24"),
+        lambda key: key.replace("hour=05", "hour=5"),
         lambda key: key.replace("hour=05", "hour=\u0660\u0665"),
-        lambda key: key.replace("epoch=7", "epoch=07"),  # non-canonical epoch
-        lambda key: key.replace("epoch=7", "epoch=-1"),  # negative epoch
-        lambda key: key.replace("dt=2026-03-02", "dt=2026-02-30"),  # impossible day
-        lambda key: key.replace("dt=2026-03-02", "dt=20260302"),  # basic ISO form
-        lambda key: key.replace("part-", "chunk-"),  # wrong part prefix
-        lambda key: key.replace(".parquet", ""),  # wrong part suffix
-        lambda key: key.replace("venue=kalshi", "venue=Kalshi"),  # uppercase name
-        lambda key: key.replace("venue=kalshi", "venue=.."),  # traversal
-        lambda key: key.replace("bronze/", "silver/"),  # wrong prefix
-        lambda key: key.replace("bronze/", "bronze/../"),  # prefix escape
-        lambda key: key + "/",  # trailing empty segment
+        lambda key: key.replace("epoch=7", "epoch=07"),
+        lambda key: key.replace("epoch=7", "epoch=-1"),
+        lambda key: key.replace("dt=2026-03-02", "dt=2026-02-30"),
+        lambda key: key.replace("dt=2026-03-02", "dt=20260302"),
+        lambda key: key.replace("part-", "chunk-"),
+        lambda key: key.replace(".parquet", ""),
+        lambda key: key.replace("venue=kalshi", "venue=Kalshi"),
+        lambda key: key.replace("venue=kalshi", "venue=.."),
+        lambda key: key.replace("bronze/", "silver/"),
+        lambda key: key.replace("bronze/", "bronze/../"),
+        lambda key: key + "/",
     ],
 )
 def test_a_key_off_the_layout_is_refused(mangle: object) -> None:
@@ -232,9 +201,6 @@ def test_a_key_off_the_layout_is_refused(mangle: object) -> None:
 def test_a_key_under_a_different_prefix_is_refused() -> None:
     with pytest.raises(ValueError):
         parse_key(_key(), prefix="raw")
-
-
-# --- part_id ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -260,9 +226,6 @@ def test_part_id_is_stable_and_distinct() -> None:
     assert part_id(SHA) != part_id("0" * 64)
 
 
-# --- dt_hour ---------------------------------------------------------------------------
-
-
 def test_the_last_millisecond_of_the_first_day_is_hour_23() -> None:
     assert dt_hour(86_399_999) == (datetime.date(1970, 1, 1), 23)
 
@@ -286,14 +249,12 @@ def test_the_day_rolls_over_across_a_leap_day() -> None:
 
 
 def test_a_value_before_the_epoch_floors_to_the_preceding_hour() -> None:
-    """The documented rule: floor, never wrap to a negative or a future hour."""
     assert dt_hour(-1) == (datetime.date(1969, 12, 31), 23)
     assert dt_hour(-86_400_000) == (datetime.date(1969, 12, 31), 0)
     assert dt_hour(-86_400_001) == (datetime.date(1969, 12, 30), 23)
 
 
 def test_a_value_beyond_the_calendar_is_refused() -> None:
-    """A microseconds/milliseconds confusion lands in year 55,000: no partition exists."""
     with pytest.raises(ValueError):
         dt_hour(1_700_000_000_000_000)
     with pytest.raises(ValueError):

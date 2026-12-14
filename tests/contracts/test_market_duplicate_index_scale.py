@@ -1,19 +1,3 @@
-"""Duplicate outcome indices: same refusal, same words, linear cost (anchor lines 549, 567).
-
-`MarketVersion.outcomes` is venue input, so both the duplicate detector's *answer* and its
-*cost* are attacker-chosen. The detector moved from `indices.count(index)` per element to a
-single `Counter` pass, which must change nothing a caller can observe:
-
-- the same `ValidationError`, with the same message text and the same sorted, de-duplicated
-  index list (anchor line 549: index uniqueness is a contract invariant);
-- a clean market of any size still builds (anchor line 567: "validators too strict and
-  rejecting real payloads");
-- the cost grows linearly. Measured pre-fix: 1k = 8 ms, 2k = 26 ms, 4k = 102 ms, 8k = 399 ms
-  -- four times the time per doubling. Post-fix, quadrupling the outcome count must cost
-  well under 6x, which separates linear from quadratic on a loaded machine (the absolute
-  numbers here are dominated by pydantic model construction, not by the check).
-"""
-
 import time
 from typing import Any
 
@@ -23,8 +7,6 @@ from pydantic import ValidationError
 from pme.contracts.enums import Comparator, GroupRole
 from pme.contracts.market import MarketVersion, Outcome
 
-# Quadrupling `n` (2k -> 8k) must cost less than this multiple of the small run. The
-# quadratic form was ~15x; the linear form measured 3.5-4.3x here.
 MAX_SCALING_RATIO = 6.0
 TIMED_SMALL = 2_000
 TIMED_LARGE = 8_000
@@ -52,12 +34,6 @@ def _distinct(count: int) -> tuple[Outcome, ...]:
 
 
 def _fastest(outcomes: tuple[Outcome, ...], *, rejected: bool = False) -> float:
-    """Fastest of seven constructions, to take machine noise out of a ratio, not a pass.
-
-    Seven rather than three because a full-suite run loads the machine enough that a single
-    interrupted sample was the minimum once; the threshold stays where it is, so this is
-    measurement hygiene and not a loosened bound.
-    """
 
     def once() -> float:
         started = time.perf_counter()
@@ -68,22 +44,17 @@ def _fastest(outcomes: tuple[Outcome, ...], *, rejected: bool = False) -> float:
             _version(outcomes)
         return time.perf_counter() - started
 
-    once()  # warm-up: first-call attribute lookup is not part of the cost under test
+    once()
     return min(once() for _ in range(7))
 
 
-# --- the answer is unchanged ------------------------------------------------------------
-
-
 def test_a_clean_two_outcome_market_builds() -> None:
-    """The common case: no duplicate, no raise, order preserved."""
     version = _version((Outcome(index=0, label="YES"), Outcome(index=1, label="NO")))
 
     assert [outcome.index for outcome in version.outcomes] == [0, 1]
 
 
 def test_a_duplicate_index_message_is_unchanged() -> None:
-    """Pinned text: the wording is the contract other suites match on."""
     with pytest.raises(ValidationError) as raised:
         _version((Outcome(index=0, label="YES"), Outcome(index=0, label="NO")))
 
@@ -91,7 +62,6 @@ def test_a_duplicate_index_message_is_unchanged() -> None:
 
 
 def test_duplicated_indices_are_reported_sorted_and_deduplicated() -> None:
-    """Two bad indices, listed ascending; an index seen three times appears once."""
     outcomes = (
         Outcome(index=5, label="a"),
         Outcome(index=5, label="b"),
@@ -120,18 +90,13 @@ def test_one_index_repeated_three_times_is_reported_once() -> None:
 
 
 def test_a_duplicate_at_scale_is_still_refused() -> None:
-    """A wide market is refused for the duplicate, not accepted because the list is long."""
     outcomes = (*_distinct(8_000), Outcome(index=7_777, label="dup"))
 
     with pytest.raises(ValidationError, match="outcome index appears more than once: \\[7777\\]"):
         _version(outcomes)
 
 
-# --- the cost is linear ----------------------------------------------------------------
-
-
 def test_duplicate_detection_scales_linearly() -> None:
-    """Quadrupling the outcome count must not quadruple the *per-element* cost."""
     small = _fastest(_distinct(TIMED_SMALL))
     large = _fastest(_distinct(TIMED_LARGE))
 
@@ -144,7 +109,6 @@ def test_duplicate_detection_scales_linearly() -> None:
 
 
 def test_duplicate_detection_scales_linearly_on_the_rejecting_path() -> None:
-    """The rejecting path is the one an attacker selects: it must be linear too."""
     duplicate = (Outcome(index=0, label="dup"),)
     small = _fastest((*_distinct(TIMED_SMALL), *duplicate), rejected=True)
     large = _fastest((*_distinct(TIMED_LARGE), *duplicate), rejected=True)

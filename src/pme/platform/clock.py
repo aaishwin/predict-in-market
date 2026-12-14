@@ -1,18 +1,12 @@
-"""Injectable time, because a D-07 age gate tested against `time.time()` proves nothing."""
-
 import time
 from dataclasses import dataclass
 from typing import Protocol
 
 
 class Clock(Protocol):
-    def now_s(self) -> float:
-        """Seconds since the Unix epoch."""
-        ...
+    def now_s(self) -> float: ...
 
-    def monotonic_s(self) -> float:
-        """Seconds from an unspecified origin; never decreases."""
-        ...
+    def monotonic_s(self) -> float: ...
 
 
 class SystemClock:
@@ -25,8 +19,6 @@ class SystemClock:
 
 @dataclass
 class FakeClock:
-    """A clock a test advances by hand, wall and monotonic kept together."""
-
     now: float = 0.0
     monotonic: float = 0.0
 

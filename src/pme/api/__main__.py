@@ -1,10 +1,3 @@
-"""`python -m pme.api`: one process, JSON logs, metrics and probes on :8000.
-
-Phase 2's "done when" needs a service that starts and logs JSON. uvicorn's own
-`log_config` is disabled so its records reach the root handler that
-`configure_logging` installed instead of being re-formatted by uvicorn's default.
-"""
-
 import uvicorn
 
 from pme.platform.logging import configure_logging

@@ -1,10 +1,3 @@
-"""Repro: `.venv/bin/python tests/platform/_qa_probe_f1c_residue.py`.
-
-Not a test module (leading underscore, no `test_` prefix). Enumerates leaf values inside a
-hashable `Mapping` set member and prints the exception each one raises, so the F1c residue
-is visible verbatim rather than inferred from a truncated traceback.
-"""
-
 from collections import deque
 from collections.abc import Iterator, Mapping
 from typing import Any

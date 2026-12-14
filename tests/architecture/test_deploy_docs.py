@@ -1,19 +1,3 @@
-"""A text lock on the two deploy steps a fresh clone must run (audit finding 7).
-
-Not a proof of behaviour. What a test on this host *can* lock is the ordering that makes
-the documentation trustworthy, in the same spirit as `tests/architecture/test_restore_drill.py`:
-
-* `README.md`'s Development block runs `alembic upgrade head` and the partition step,
-  because a deploy that upgrades without maintenance leaves each parent childless and the
-  first `INSERT` fails with "no partition of relation … found for row" (0002's docstring);
-* `deploy/backup.md`'s Schedule section carries a cron line for the partition step, and the
-  command on that line names a module that actually runs.
-
-The command is executed, not pattern-matched. `python -m pme.store.partitions --help` is
-the CLI contract the cron line depends on, and `--help` exits before the module reads
-`POSTGRES_DSN` or opens a connection, so it needs no database.
-"""
-
 import re
 import subprocess
 import sys
@@ -32,12 +16,10 @@ def _read(path: Path) -> str:
 
 
 def _fenced_blocks(text: str, language: str) -> list[str]:
-    """The fenced blocks tagged `language`, body only."""
     return re.findall(rf"```{language}\n(.*?)```", text, flags=re.DOTALL)
 
 
 def test_readme_development_block_runs_the_migration() -> None:
-    """A migration step is in the Development block, not only in a prose sentence."""
     blocks = _fenced_blocks(_read(README), "bash")
     assert blocks, "README.md has no ```bash block"
     development = next((block for block in blocks if MAINTENANCE_COMMAND in block), None)
@@ -52,7 +34,6 @@ def test_readme_development_block_runs_the_migration() -> None:
 
 
 def test_readme_runs_the_migration_before_the_partition_step() -> None:
-    """Order matters: `CREATE TABLE … PARTITION OF` needs the parent from the migration."""
     development = next(
         block for block in _fenced_blocks(_read(README), "bash") if MAINTENANCE_COMMAND in block
     )
@@ -64,7 +45,6 @@ def test_readme_runs_the_migration_before_the_partition_step() -> None:
 
 
 def test_backup_schedule_has_a_daily_cron_line_for_partition_maintenance() -> None:
-    """The Schedule section carries a five-field cron line, not a prose instruction."""
     blocks = _fenced_blocks(_read(BACKUP), "cron")
     assert blocks, "deploy/backup.md has no ```cron block under Schedule"
     lines = [line.strip() for block in blocks for line in block.splitlines() if line.strip()]
@@ -73,19 +53,12 @@ def test_backup_schedule_has_a_daily_cron_line_for_partition_maintenance() -> No
     for line in scheduled:
         fields = line.split()
         assert len(fields) >= 5, f"not a five-field cron line: {line!r}"
-        # `DAILY_SCHEDULE`: five numeric/star fields, so this runs every day rather than
-        # weekly or monthly. A monthly partition job would skip 29 days a month.
         assert all(re.fullmatch(r"[\d*/,\-]+", field) for field in fields[:5]), (
             f"cron fields are not a schedule: {line!r}"
         )
 
 
 def test_backup_schedule_explains_what_breaks_without_the_partition_step() -> None:
-    """The explanation names the failure, so it is not a step an operator deletes.
-
-    Whitespace is collapsed first: the sentence wraps mid-phrase, and a check that a
-    line break defeats would pass on a paragraph nobody can read.
-    """
     text = " ".join(_read(BACKUP).split())
     assert "no partition of relation" in text, (
         "deploy/backup.md does not name the failure a missing partition step causes, so the "
@@ -95,11 +68,6 @@ def test_backup_schedule_explains_what_breaks_without_the_partition_step() -> No
 
 
 def test_the_cron_command_names_a_module_that_runs() -> None:
-    """The exact module on the cron line is executable with `-m`, on this interpreter.
-
-    `--help` exits from `argparse` before `main()` reads `POSTGRES_DSN`, so this proves the
-    CLI path the cron line depends on without a database.
-    """
     result = subprocess.run(
         [sys.executable, "-m", "pme.store.partitions", "--help"],
         cwd=REPO_ROOT,
@@ -113,7 +81,6 @@ def test_the_cron_command_names_a_module_that_runs() -> None:
 
 
 def test_the_documented_module_has_the_main_entrypoint_the_cron_line_calls() -> None:
-    """`python -m pme.store.partitions` reaches `main`, so the documented command is the CLI."""
     from pme.store import partitions
 
     assert callable(partitions.main)

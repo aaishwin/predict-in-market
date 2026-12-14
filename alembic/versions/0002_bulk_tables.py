@@ -1,34 +1,3 @@
-"""Phase 4 schema v2: the four `dt`-partitioned parents, with zero children.
-
-`raw_segment` (monthly), `book_snapshot_index` (daily), `trade` (daily) and `resolution`
-(monthly) are declared `PARTITION BY RANGE (dt)` here and left childless on purpose.
-Children are created by `pme.store.partitions.partition_maintenance`, which is part of the
-deploy, not a follow-up: a deploy that runs `upgrade head` without calling maintenance
-leaves each parent childless and the first `INSERT` fails with "no partition of relation …
-found for row". `alembic/env.py`'s `include_name` fence is what keeps those children from
-being read as drift by the next autogenerate.
-
-Why every `UNIQUE` below carries `dt`: PostgreSQL rejects a unique constraint on a
-partitioned table that omits the partition key, so idempotency is per partition. `dt` must
-therefore be derived from the row's own event time, never from `now()`, or a retry crossing
-midnight duplicates (D-P4-05).
-
-No reloptions and no tuning constants are set here (D-P4-09). `CREATE TABLE … PARTITION OF`
-copies the parent's storage parameters at creation **only**, so changing one later means an
-`ALTER` per child, each taking `ACCESS EXCLUSIVE` on the parent. The rule that follows is
-written here because this is where the next person will look for a missing `WITH (...)`
-clause: **tune the parent before the child exists, never after.** Nothing is justified at
-this volume, so nothing is set.
-
-The enum-backed `CHECK` literals are frozen in this file for the same reason as in 0001
-(D-P4-08): a revision is a record of what was built, not a computation of what the enums
-say today.
-
-`downgrade()` drops the four parents by name. A parent drop takes its children with it, and
-the names are literal tables that exist in `pme.store.schema.metadata`, which is what the
-CI source gate in `tests/store/test_migrations.py` checks; a child name would fail it.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -41,18 +10,13 @@ down_revision: str | Sequence[str] | None = "0001"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# D-P4-04. Same reason as 0001: a DDL statement queued behind a long query blocks every
-# writer that arrives after it. `SET LOCAL` scopes this to the revision's transaction.
 LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '3s'"
 
 
 def upgrade() -> None:
-    # A module constant, not caller input: `SET` takes no bind parameter.
     # pi-lens-ignore: python-sql-injection
     op.execute(LOCK_TIMEOUT_SQL)
 
-    # No primary key: on a partitioned table it would have to include `dt`, and the
-    # idempotency key below already does the identifying.
     op.create_table(
         "raw_segment",
         sa.Column("dt", sa.Date(), nullable=False),
@@ -84,8 +48,6 @@ def upgrade() -> None:
         sa.Column("dt", sa.Date(), nullable=False),
         sa.Column("venue", sa.Text(), nullable=False),
         sa.Column("market_id", sa.Text(), nullable=False),
-        # NOT NULL DEFAULT 0: Polymarket publishes no connection epoch, and a NULL would
-        # make the unique key below inert for every Polymarket row.
         sa.Column("conn_epoch", sa.BigInteger(), server_default=sa.text("0"), nullable=False),
         sa.Column("seq_or_hash", sa.Text(), nullable=False),
         sa.Column("ts_recv_ms", sa.BigInteger(), nullable=False),
@@ -119,8 +81,6 @@ def upgrade() -> None:
             name="book_snapshot_index_best_ask_micros_check",
         ),
         sa.CheckConstraint("ts_recv_ms >= 0", name="book_snapshot_index_ts_recv_ms_check"),
-        # Named short rather than after all five columns: the five-column name is 64 bytes and
-        # PostgreSQL truncates identifiers at 63, silently producing an unpredictable name.
         sa.UniqueConstraint(
             "venue",
             "market_id",
@@ -131,7 +91,6 @@ def upgrade() -> None:
         ),
         postgresql_partition_by="RANGE (dt)",
     )
-    # Anchor line 252: the window scan is per market, newest first.
     op.create_index(
         "ix_book_snapshot_index_venue_market_id_ts_recv_ms",
         "book_snapshot_index",
@@ -161,8 +120,6 @@ def upgrade() -> None:
         sa.CheckConstraint("outcome_index >= 0", name="trade_outcome_index_check"),
         sa.CheckConstraint("price_micros BETWEEN 0 AND 1000000", name="trade_price_micros_check"),
         sa.CheckConstraint("qty_micros >= 0", name="trade_qty_micros_check"),
-        # Every quantity carries its basis: a 100-contract Kalshi clip and a 100-share
-        # Polymarket clip must not collide on the same arbiter key.
         sa.CheckConstraint(
             "qty_basis IN ('contract', 'share', 'notional_micros')", name="trade_qty_basis_check"
         ),
@@ -173,9 +130,6 @@ def upgrade() -> None:
         ),
         postgresql_partition_by="RANGE (dt)",
     )
-    # Anchor line 253: a market's recent prints, plus a BRIN for "this time window" scans.
-    # BRIN suits `ts_recv_ms` because it is append-monotonic, so its block summaries are
-    # narrow and the index costs a fraction of a B-tree on a high-write table.
     op.create_index(
         "ix_trade_venue_market_id_ts_recv_ms",
         "trade",
@@ -197,7 +151,6 @@ def upgrade() -> None:
         sa.Column("market_id", sa.Text(), nullable=False),
         sa.Column("observed_at_ms", sa.BigInteger(), nullable=False),
         sa.Column("status", sa.Text(), nullable=False),
-        # Micro-USDC per share, two payouts: 0, 500_000 or 1_000_000 for a binary market.
         sa.Column("payouts_micro_usdc", sa.ARRAY(sa.BigInteger()), nullable=False),
         sa.Column("settlement_value_micros", sa.BigInteger(), nullable=True),
         sa.Column("settlement_ts_ms", sa.BigInteger(), nullable=True),
@@ -231,8 +184,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the four parents in reverse order; a parent drop takes its children with it."""
-    # A module constant, not caller input: `SET` takes no bind parameter.
     # pi-lens-ignore: python-sql-injection
     op.execute(LOCK_TIMEOUT_SQL)
 

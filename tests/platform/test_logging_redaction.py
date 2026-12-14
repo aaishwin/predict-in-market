@@ -1,10 +1,3 @@
-"""One JSON log shape with redaction (anchor lines 430, 541).
-
-Each test calls `configure_logging()` itself so the handler binds the stream capsys is
-already capturing, then parses the captured line as JSON. A redaction test that only
-checks a rendered string would pass on a log that dropped the record entirely.
-"""
-
 import json
 import logging
 from collections.abc import Iterator
@@ -74,7 +67,6 @@ def test_nested_authorization_is_masked_and_neighbour_kept(
 
 
 def test_stdlib_uvicorn_record_renders_as_json(capsys: pytest.CaptureFixture[str]) -> None:
-    """Anchor line 541: uvicorn's own records go through the same chain."""
     configure_logging()
 
     logging.getLogger("uvicorn.error").info("uvicorn line")
@@ -109,7 +101,6 @@ def test_six_context_fields_reach_every_line(capsys: pytest.CaptureFixture[str])
 def test_stdlib_extras_survive_the_foreign_chain(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`ProcessorFormatter` rebuilds a foreign record; an `extra` field must not vanish."""
     configure_logging()
 
     logging.getLogger("pme.conn").info("frame dropped", extra={"reason_code": "decode"})
@@ -125,7 +116,6 @@ def _fail_with_a_secret_local(secret: str) -> None:
 def test_a_traceback_is_structured_and_keeps_no_locals(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A repr of the exc tuple is not a traceback, and a frame local is a leak."""
     configure_logging()
 
     try:

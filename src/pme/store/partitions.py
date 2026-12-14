@@ -1,41 +1,3 @@
-"""Partition registry, child names, DDL emitters and the maintenance runner.
-
-Source: the anchor's `PARTITION INTERVAL AND RETENTION` block (lines 258-267) and
-Phase 4 decisions D-P4-01, D-P4-02, D-P4-03, D-P4-04, D-P4-05, D-P4-09.
-
-Five facts this module owns, so no caller restates them:
-
-* **One child-name definition** (D-P4-01). `child_name`, `is_child_name` and the
-  Alembic fence in `env.py` all read the same pattern, built per registry entry.
-  A daily child is `trade_2026_03_02`; a monthly child is `raw_segment_2026_03`.
-  Nothing outside the registry is ever a child, so `market_2026_03` is not one.
-  The pattern is the fence; calendar validity is a second question, asked only where a
-  name is turned into bounds. `trade_2026_13_01` is fenced — a name PostgreSQL accepts,
-  so a live partition can carry it — but planning cannot place it and never touches it.
-* **Retention has one owner** (D-P4-02): `Settings`, read through a callable at
-  call time. No `Settings()` is constructed at import of this module, because
-  `pme.store.schema` imports it and `alembic/env.py` imports that, and a migration
-  must run with only `POSTGRES_DB`/`POSTGRES_DSN` in the environment.
-* **The run is one transaction under an xact-scoped advisory lock** (D-P4-03), with
-  `lock_timeout` bounded inside it (D-P4-04). Plain `DETACH` then `DROP`, never
-  `DETACH PARTITION CONCURRENTLY`: that form refuses a transaction block, so it
-  would force `autocommit_block()` and release the guard mid-run.
-* **Bounds are `date` literals** (D-P4-05). `ts_recv_ms` never enters a name or a
-  bound; `dt` is the partition key everywhere.
-* **The window overshoots by up to one partition.** A child is dropped when its
-  upper bound is `<= now - retention`, so rows younger than the retention window
-  can survive in the newest kept child for as long as one interval. That is the
-  price of dropping whole partitions instead of deleting rows; the window is never
-  shorter than retention and never more than one interval longer.
-
-Identifiers reach SQL through `psycopg.sql.Identifier` and bounds through `sql.Literal`.
-The reason is a type, not a worry: psycopg types `execute` to accept only a
-`LiteralString` or a `Composable`, which is how it proves the text carries no caller
-input, and a plain f-string is neither. The safety argument is structural on top of
-that — every identifier is a frozen registry name plus a `date`, reachable only through
-a registry lookup that raises `KeyError` — but the composition is what says so.
-"""
-
 import argparse
 import functools
 import re
@@ -49,26 +11,12 @@ import psycopg
 from psycopg.pq import TransactionStatus
 from psycopg.sql import SQL, Composed, Identifier, Literal
 
-# Advisory lock key. `hashtext` folds it to int4, which the one-argument
-# `pg_try_advisory_xact_lock` accepts; the lock dies with the transaction.
 LOCK_KEY = "pme.partition_maintenance"
 
-# The rejection floor for `interval <= retention` (D-P4-02, anchor line 258). A month
-# is at most 31 days wide, so a monthly child can span 31 days and a retention under
-# 31 days cannot be honoured without cutting a live window. Conservative on purpose:
-# February at 28 days is the only month that would pass with less.
 MONTH_MAX_DAYS = 31
 
-# A child name is four digits, so a mistyped year (`0026` for `2026`) makes the refill span
-# two millennia: `plan_window` measured 24,003 creates for such a name. Every one runs inside
-# the maintenance transaction holding `ACCESS EXCLUSIVE` on the parent, which blocks capture
-# for the whole run, and `lock_timeout` cannot help because the lock is taken once and held.
-# So the span is capped and the remainder is reported in `Window.deferred`; the next run plans
-# again against the children that by then exist, so nothing is lost, only deferred.
 MAX_CREATE_PER_RUN = 24
 
-# The setting that carries each table's retention, named so the one error message that
-# tells an operator what to raise cannot name a variable that does not exist.
 RETENTION_SETTING: Mapping[str, str] = {
     "book_snapshot_index": "RETENTION_DAYS_BOOK_INDEX",
     "trade": "RETENTION_DAYS_TRADE",
@@ -76,25 +24,18 @@ RETENTION_SETTING: Mapping[str, str] = {
 
 
 class Interval(StrEnum):
-    """Cadence of a partitioned parent. Drives the child name and the bound width."""
-
     MONTHLY = "monthly"
     DAILY = "daily"
 
 
 @dataclass(frozen=True, slots=True)
 class PartitionedTable:
-    """One partitioned parent. `retention_days` is a callable, never a literal (D-P4-02)."""
-
     name: str
     interval: Interval
     retention_days: Callable[[], int | None]
 
 
 def _retention_book_index() -> int | None:
-    # Imported inside the body so that importing this module never builds `Settings`
-    # (D-P4-02, D-P4-07): `alembic/env.py` reaches this module through `pme.store.schema`
-    # with no fail-closed keys in the environment.
     from pme.platform.settings import settings
 
     return settings.retention_days_book_index
@@ -107,13 +48,9 @@ def _retention_trade() -> int | None:
 
 
 def _retention_none() -> int | None:
-    """Retained indefinitely: the anchor's "MONTHLY retain indefinitely" rows."""
     return None
 
 
-# Registry order is creation order in a maintenance run, parents before the bulk
-# tables that Phase 5 and Phase 6 write. Typed `Mapping` so nothing mutates it in
-# production code; a test swaps an entry with `monkeypatch.setitem`.
 PARTITIONED: Mapping[str, PartitionedTable] = {
     "raw_segment": PartitionedTable("raw_segment", Interval.MONTHLY, _retention_none),
     "book_snapshot_index": PartitionedTable(
@@ -126,13 +63,6 @@ PARTITIONED: Mapping[str, PartitionedTable] = {
 
 @dataclass(frozen=True, slots=True)
 class Window:
-    """What one maintenance run must do for one table. Both tuples are sorted.
-
-    `deferred` counts the partitions this run planned but did not list because
-    `MAX_CREATE_PER_RUN` capped the span. It is reported rather than dropped silently: a
-    non-zero value on a run whose `create` is full is the signature of a typo'd year.
-    """
-
     create: tuple[date, ...]
     drop: tuple[str, ...]
     deferred: int = 0
@@ -140,8 +70,6 @@ class Window:
 
 @dataclass(frozen=True, slots=True)
 class MaintenanceResult:
-    """What a run did. `skipped` means another runner held the advisory lock."""
-
     created: tuple[str, ...]
     dropped: tuple[str, ...]
     analyzed: tuple[str, ...]
@@ -150,7 +78,6 @@ class MaintenanceResult:
 
 
 def _table(table: str) -> PartitionedTable:
-    """The registry entry, or `KeyError` naming the asked-for table."""
     try:
         return PARTITIONED[table]
     except KeyError:
@@ -159,7 +86,6 @@ def _table(table: str) -> PartitionedTable:
 
 @functools.cache
 def _child_pattern(name: str, interval: Interval) -> re.Pattern[str]:
-    """The one child-name definition (D-P4-01). Anchored to one table's cadence."""
     stem = re.escape(name)
     if interval is Interval.MONTHLY:
         return re.compile(rf"{stem}_(\d{{4}})_(\d{{2}})")
@@ -167,21 +93,10 @@ def _child_pattern(name: str, interval: Interval) -> re.Pattern[str]:
 
 
 def _child_shape(spec: PartitionedTable, name: str) -> bool:
-    """True when `name` has that table's child pattern. The fence, and nothing else.
-
-    Pattern only: `trade_2026_13_01` is a child here even though no calendar has a
-    thirteenth month. D-P4-01 specifies a name *pattern* per cadence, and the fence must
-    cover every name PostgreSQL will let a `PARTITION OF` take, because the name it must
-    not propose dropping is whatever is actually attached.
-    """
     return _child_pattern(spec.name, spec.interval).fullmatch(name) is not None
 
 
 def _child_start(spec: PartitionedTable, name: str) -> date | None:
-    """The partition start a child name encodes, or `None` when it encodes no real one.
-
-    Shape **and** a real `date`, because the caller computes partition bounds from it.
-    """
     match = _child_pattern(spec.name, spec.interval).fullmatch(name)
     if match is None:
         return None
@@ -190,12 +105,10 @@ def _child_start(spec: PartitionedTable, name: str) -> date | None:
     try:
         return date(year, month, day)
     except ValueError:
-        # `trade_2026_13_01` is fenced but has no bounds, so planning cannot place it.
         return None
 
 
 def partition_start(table: str, when: date) -> date:
-    """The first `dt` of the partition holding `when`."""
     spec = _table(table)
     if spec.interval is Interval.MONTHLY:
         return when.replace(day=1)
@@ -203,7 +116,6 @@ def partition_start(table: str, when: date) -> date:
 
 
 def next_start(table: str, start: date) -> date:
-    """The exclusive upper bound of the partition starting at `start`."""
     spec = _table(table)
     if spec.interval is Interval.MONTHLY:
         return date(start.year + start.month // 12, start.month % 12 + 1, 1)
@@ -211,7 +123,6 @@ def next_start(table: str, start: date) -> date:
 
 
 def child_name(table: str, start: date) -> str:
-    """`<table>_<YYYY>_<MM>` monthly, `<table>_<YYYY>_<MM>_<DD>` daily."""
     spec = _table(table)
     if spec.interval is Interval.MONTHLY:
         return f"{spec.name}_{start.year:04d}_{start.month:02d}"
@@ -219,20 +130,14 @@ def child_name(table: str, start: date) -> str:
 
 
 def is_child_name(table: str, name: str) -> bool:
-    """True when `name` has that table's child pattern at that table's cadence."""
     return _child_shape(_table(table), name)
 
 
 def is_partition_child(name: str) -> bool:
-    """True when `name` has any registered table's child pattern. The Alembic fence."""
     return any(_child_shape(spec, name) for spec in PARTITIONED.values())
 
 
 def _validate_window(table: str) -> PartitionedTable:
-    """Reject `interval > retention` by name; a window shorter than one child lies.
-
-    Compared in days, with `MONTH_MAX_DAYS` as the conservative width of a month.
-    """
     spec = _table(table)
     retention = spec.retention_days()
     if retention is None:
@@ -249,19 +154,6 @@ def _validate_window(table: str) -> PartitionedTable:
 
 
 def plan_window(table: str, now: date, existing: Iterable[str]) -> Window:
-    """Create every missing partition through the next one; drop what is past retention.
-
-    `existing` holds child names (anything not a child of `table` is ignored). The
-    create span runs from the earliest of the existing children and `now`'s own partition —
-    so a gap left by a skipped run is refilled and today is never skipped — to
-    `next_start(partition_start(now))` inclusive, minus partitions whose whole range is
-    already past retention (creating one only to drop it is churn).
-
-    A child is dropped when its upper bound is `<= now - retention`, so a child whose
-    upper bound is exactly `now - retention` goes. Retention `None` never drops. Because a
-    whole child goes at once, the surviving window overshoots by up to one partition: at
-    most one interval of rows younger than retention stays until that child's turn comes.
-    """
     spec = _validate_window(table)
     starts = set()
     for name in existing:
@@ -273,30 +165,33 @@ def plan_window(table: str, now: date, existing: Iterable[str]) -> Window:
     cutoff = None if retention is None else now - timedelta(days=retention)
 
     period = partition_start(table, now)
-    # `period` is always in the span: a hand-created child in the future would otherwise
-    # push the start past today, and today's first INSERT would fail with "no partition".
     baseline = min(starts | {period})
     last = next_start(table, period)
 
+    lower = baseline if cutoff is None else max(baseline, partition_start(table, cutoff))
+    if lower > last:
+        candidates_total = 0
+    else:
+        if spec.interval is Interval.MONTHLY:
+            span = (last.year - lower.year) * 12 + (last.month - lower.month) + 1
+        else:
+            span = (last - lower).days + 1
+        candidates_total = span - sum(1 for start in starts if lower <= start <= last)
+
+    must = [start for start in (period, last) if lower <= start <= last and start not in starts]
+    target = (
+        MAX_CREATE_PER_RUN - len(must)
+        if candidates_total > MAX_CREATE_PER_RUN
+        else candidates_total
+    )
     candidates: list[date] = []
-    cursor = baseline
-    while cursor <= last:
-        if cursor not in starts and (cutoff is None or next_start(table, cursor) > cutoff):
+    cursor = lower
+    while cursor <= last and len(candidates) < target:
+        if cursor not in starts:
             candidates.append(cursor)
         cursor = next_start(table, cursor)
-
-    # `MAX_CREATE_PER_RUN` bounds the span before it becomes thousands of DDL statements in
-    # one `ACCESS EXCLUSIVE` transaction (see the constant). Two partitions are mandatory and
-    # get the budget first: `period` is today's, so deferring it fails today's INSERT, and
-    # `last` is the next one, so deferring it fails every INSERT between the rollover and the
-    # next maintenance run — the docstring above promises "through the next one". The rest of
-    # the budget goes to the oldest part of the gap.
-    create = candidates
-    if len(candidates) > MAX_CREATE_PER_RUN:
-        must = [start for start in (period, last) if start in candidates]
-        keep = {*candidates[: MAX_CREATE_PER_RUN - len(must)], *must}
-        create = sorted(keep)
-    deferred = len(candidates) - len(create)
+    create = sorted({*candidates, *must})
+    deferred = candidates_total - len(create)
 
     drop: list[str] = []
     if cutoff is not None:
@@ -321,31 +216,10 @@ def _create(table: str, start: date) -> Composed:
 
 
 def create_partition_sql(table: str, start: date) -> str:
-    """`CREATE TABLE ... PARTITION OF ...` with `date` bounds (D-P4-05).
-
-    No `IF NOT EXISTS`. A retried run is idempotent because `plan_window` is planned
-    against the children actually in `pg_inherits`, so a genuinely missing child is the
-    only thing in the create list; the clause would therefore buy nothing except the
-    silence it costs. A plain table already squatting on the child's name would no-op the
-    statement, the run would report a child it never attached, and the first `INSERT` into
-    that day would fail with "no partition of relation ... found for row". `42P07` inside
-    the run's one transaction is the honest answer: the whole run rolls back and nothing
-    is left half done.
-
-    `as_string()` needs no connection: the statement carries no server-side placeholder,
-    only an identifier and two date literals, both rendered here.
-    """
     return _create(table, start).as_string()
 
 
 def _parent_of(child: str) -> str:
-    """The registered parent name of a *managed* child, or `ValueError`.
-
-    Deliberately `_child_start` and not the fence: `detach`/`drop` compute nothing from the
-    name, but they can only act on a child whose bounds this module can place. A child whose
-    name matches the fence yet carries an impossible date is therefore never dropped, which
-    keeps its rows forever rather than guessing a window for them.
-    """
     for spec in PARTITIONED.values():
         if _child_start(spec, child) is not None:
             return spec.name
@@ -359,7 +233,6 @@ def _detach(child: str) -> Composed:
 
 
 def detach_sql(child: str) -> str:
-    """Plain `DETACH` — `CONCURRENTLY` is declined, see the module docstring (D-P4-03)."""
     return _detach(child).as_string()
 
 
@@ -369,21 +242,14 @@ def _drop(child: str) -> Composed:
 
 
 def drop_sql(child: str) -> str:
-    """`DROP TABLE` for a detached child. `IF EXISTS` keeps a retried run idempotent."""
     return _drop(child).as_string()
 
 
 def _analyze(table: str) -> Composed:
-    """`ANALYZE` one parent. Never run inside the DDL transaction (D-P4-03)."""
     return SQL("ANALYZE {}").format(Identifier(_table(table).name))
 
 
 def _children(conn: psycopg.Connection[Any], table: str) -> list[str]:
-    """Managed children of one parent: attached, and a name planning can place.
-
-    A hand-attached child with a name the registry does not recognise is left out, so
-    planning never tries to compute bounds for a name that encodes no real date.
-    """
     rows = conn.execute(
         """
         SELECT child.relname
@@ -404,40 +270,14 @@ def _children(conn: psycopg.Connection[Any], table: str) -> list[str]:
 
 
 def _run(conn: psycopg.Connection[Any], statement: Composed) -> None:
-    """Execute one statement built by `_create`/`_detach`/`_drop`/`_analyze`.
-
-    One executed-statement chokepoint, so the lint note lives here instead of at four call
-    sites: DDL cannot bind a parameter for an identifier, and the four builders above
-    compose from the frozen registry with `Identifier` and `Literal` only. The
-    `pi-lens-ignore` below records exactly that gap in the rule.
-    """
     # pi-lens-ignore: python-sql-injection
     conn.execute(statement)
 
 
 def partition_maintenance(conn: psycopg.Connection[Any], *, now: date) -> MaintenanceResult:
-    """Create what is missing, drop what is past retention, re-analyze what changed.
-
-    One transaction, guarded by `pg_try_advisory_xact_lock` first: a second concurrent
-    runner returns `skipped=True` without touching anything. `SET LOCAL lock_timeout`
-    bounds a contended DDL instead of letting it queue every later `INSERT` on the
-    parent behind an `ACCESS EXCLUSIVE` request. `ANALYZE` runs after the transaction
-    commits, one statement per touched parent, so no snapshot spans a full scan.
-
-    Takes its own transaction and commits, and refuses a connection that is not idle
-    (`TransactionStatus.IDLE`): the `ANALYZE` loop runs after the DDL transaction commits,
-    and its own commit would otherwise publish whatever the caller still had open, so a
-    caller who relied on `rollback()` would lose that. The window is validated first: a
-    retention shorter than one partition fails with `ValueError` naming the table before any
-    lock or DDL, and nothing is left half done.
-    """
     for table in PARTITIONED:
-        # Validate before the lock: a misconfigured window must fail without DDL.
         _validate_window(table)
 
-    # Enforced, not merely documented: `conn.commit()` below is unavoidable because the
-    # ANALYZE must not share the DDL transaction, so the precondition is what keeps it from
-    # publishing a transaction this function does not own.
     if conn.info.transaction_status is not TransactionStatus.IDLE:
         raise ValueError(
             "partition_maintenance owns its transaction: call it with an idle connection "
@@ -483,7 +323,6 @@ def partition_maintenance(conn: psycopg.Connection[Any], *, now: date) -> Mainte
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`python -m pme.store.partitions [--now YYYY-MM-DD]`, the deploy step (Phase 18)."""
     parser = argparse.ArgumentParser(
         prog="python -m pme.store.partitions",
         description="Create the next partition of every partitioned table, drop past retention.",

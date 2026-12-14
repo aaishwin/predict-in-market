@@ -1,17 +1,3 @@
-"""Bronze segment: the captured frame, its Parquet schema, and the sidecar.
-
-Pure throughout: no clock, no object store, no database, no filesystem. The I/O
-lives in `pme.bronze.writer`, which calls these functions and persists the result.
-
-`conn_epoch` and `clock_value` are columns from day one (decision 16). Capture
-cannot be backfilled (D-04), so a column absent on day one is absent from all
-history; adding it later would leave a permanently unjoinable gap.
-
-`RawFrame` carries no headers field: request headers are stripped before
-persistence, and a header map is per-connection state rather than per-frame
-capture.
-"""
-
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -23,10 +9,6 @@ import polars as pl
 _MS_PER_DAY: Final = 86_400_000
 _HEX_DIGITS: Final = frozenset("0123456789abcdef")
 
-# Ordered exactly as plan task 7 fixes it, and as `raw_segment`'s siblings expect:
-# `market_id Utf8, ts_recv_ms Int64, ts_exchange_ms Int64, conn_epoch Int64,
-# seq Int64, clock_value Utf8, payload Binary`. Polars spells a dtype as the class
-# itself (`type[pl.DataType]`), which is also what `SchemaDict` accepts.
 BRONZE_SCHEMA: Final[dict[str, type[pl.DataType]]] = {
     "market_id": pl.Utf8,
     "ts_recv_ms": pl.Int64,
@@ -39,19 +21,12 @@ BRONZE_SCHEMA: Final[dict[str, type[pl.DataType]]] = {
 
 
 def _check_int(value: object, field: str) -> None:
-    """`bool` is an `int` subclass, and `True` as a timestamp is a bug, not a frame."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{field} must be int, got {type(value).__name__}")
 
 
 @dataclass(frozen=True)
 class RawFrame:
-    """One captured message, exactly as it arrived. Bronze is the only irreplaceable artifact.
-
-    `payload` is the raw bytes, unparsed: a parser change must be replayable from
-    bronze, so nothing decoded is stored here.
-    """
-
     market_id: str
     ts_recv_ms: int
     """When this process received it. The sort key and the `dt` key."""
@@ -66,8 +41,6 @@ class RawFrame:
     payload: bytes
 
     def __post_init__(self) -> None:
-        # Cheap isinstance checks only: this runs once per frame on the receive path
-        # (~15k markets), so no regex, no parsing and no allocation here.
         if not isinstance(self.market_id, str) or not self.market_id:
             raise ValueError("market_id must be a non-empty str")
         _check_int(self.ts_recv_ms, "ts_recv_ms")
@@ -82,9 +55,6 @@ class RawFrame:
             _check_int(self.seq, "seq")
         if not isinstance(self.clock_value, str):
             raise TypeError(f"clock_value must be str, got {type(self.clock_value).__name__}")
-        # Exactly `bytes`. A `bytearray` or `memoryview` would make a frozen frame
-        # mutable, so the receive loop must copy (`bytes(buffer)`) and a `str` must
-        # never be encoded silently here: the captured bytes are the artifact.
         if not isinstance(self.payload, bytes):
             raise TypeError(
                 f"payload must be bytes, got {type(self.payload).__name__}; "
@@ -94,8 +64,6 @@ class RawFrame:
 
 @dataclass(frozen=True)
 class Segment:
-    """One flushed Parquet object, as recorded in `raw_segment`."""
-
     venue: str
     channel: str
     dt: date
@@ -110,17 +78,6 @@ class Segment:
 
 
 def frames_to_frame(frames: Sequence[RawFrame]) -> pl.DataFrame:
-    """The rows of one segment, sorted `(market_id, ts_recv_ms)`, nulls last (plan task 5).
-
-    Built against `BRONZE_SCHEMA` explicitly: inferring dtypes from Python objects
-    produces `Int32` and `Null` columns, and row-group pruning then reads every
-    row group of every file. `maintain_order=True` makes the sort stable, so equal
-    keys keep arrival order and a replay of the same batch is byte-identical.
-
-    No frames yields a zero-row frame carrying the exact schema rather than an
-    error: a rotation boundary can fire with nothing buffered, and the writer's
-    flush path should have one shape. The writer decides whether to write it.
-    """
     frame = pl.DataFrame(
         {
             "market_id": [item.market_id for item in frames],
@@ -137,12 +94,6 @@ def frames_to_frame(frames: Sequence[RawFrame]) -> pl.DataFrame:
 
 
 def segment_ts_bounds(frames: Sequence[RawFrame]) -> tuple[int | None, int | None]:
-    """`(first_ts_ms, last_ts_ms)` as min/max of `ts_recv_ms`, never `ts_exchange_ms`.
-
-    The venue clock can be skewed or absent, so it cannot bound the log; the
-    process arrival time is the only monotone key. `(None, None)` for no frames,
-    which is what `raw_segment` stores for an empty segment.
-    """
     if not frames:
         return (None, None)
     ts_recv_ms = [item.ts_recv_ms for item in frames]
@@ -150,13 +101,6 @@ def segment_ts_bounds(frames: Sequence[RawFrame]) -> tuple[int | None, int | Non
 
 
 def is_plausible_ts_recv_ms(ts_recv_ms: int, now_s: float) -> bool:
-    """Whether a receive timestamp is within 24 h of the caller's clock (decision 17).
-
-    The clock is an argument, so this stays pure. The writer turns `False` into
-    `outcome="error"` and never writes the frame: a microsecond/millisecond
-    confusion would otherwise write to year 55,000, where no `raw_segment`
-    partition exists.
-    """
     return abs(ts_recv_ms - now_s * 1000.0) <= _MS_PER_DAY
 
 
@@ -178,11 +122,6 @@ _SIDECAR_KEYS: Final = frozenset(
 
 
 def sidecar_json(segment: Segment) -> str:
-    """Canonical JSON for the sidecar: sorted keys, no whitespace, ISO date.
-
-    Equal `Segment` values produce byte-identical text, so the spill can compare
-    or re-hash a sidecar without parsing it.
-    """
     return json.dumps(
         {
             "venue": segment.venue,
@@ -230,13 +169,6 @@ def _optional_int_field(payload: Mapping[str, Any], key: str) -> int | None:
 
 
 def sidecar_from_json(text: str) -> Segment:
-    """The inverse of `sidecar_json`, raising `ValueError` on anything that is not ours.
-
-    The spill drain reads this back, so a truncated or hand-edited file must fail
-    here instead of becoming a `raw_segment` row that points at nothing. Unknown
-    keys are rejected too: the sidecar is written and read by the same release,
-    so a key we did not write is a corrupted file, not a newer schema.
-    """
     try:
         decoded: Any = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -274,11 +206,6 @@ def sidecar_from_json(text: str) -> Segment:
 
 
 def segment_row(segment: Segment) -> dict[str, object]:
-    """The `raw_segment` insert row: exactly the table's columns, `dt` as a `date`.
-
-    `hour` and `epoch` are not columns; they ride in `object_key`. `created_at`
-    is omitted because the table's server default owns it.
-    """
     return {
         "dt": segment.dt,
         "venue": segment.venue,

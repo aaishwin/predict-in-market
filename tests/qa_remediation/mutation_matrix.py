@@ -1,16 +1,3 @@
-"""Mutation matrix: does each remediation test still catch a broken implementation?
-
-The question "was the test weakened?" is answered mechanically here. For each one-line
-regression of the corrected contract, the production source is rebuilt with that line
-changed (in memory, nothing is written to `src/`) and the remediation's own test modules are
-re-run against it in a subprocess. A test that passes there cannot tell the fix from the
-defect, whatever its docstring claims.
-
-    .venv/bin/python tests/qa_remediation/mutation_matrix.py
-
-Exit code 1 when a mutant is invisible to every test that passes on the corrected build.
-"""
-
 from __future__ import annotations
 
 import os
@@ -40,7 +27,6 @@ _FAILED = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
 
 
 def run(tests: list[str], env_name: str | None = None, mutant: str | None = None) -> dict[str, str]:
-    """Return {nodeid: 'pass'|'fail'} for one subprocess run of `tests`."""
     env = {k: v for k, v in os.environ.items() if k not in {"CAP_MUTANT", "MASK_MUTANT"}}
     env["PYTHONPATH"] = str(PLUGIN_DIR)
     command = [sys.executable, "-m", "pytest", *tests, "-q", "--no-header"]
@@ -70,7 +56,6 @@ def collected(tests: list[str]) -> list[str]:
     ]
 
 
-# The tests the remediation rewrote. A rewrite that survives a mutant is the finding.
 WATCHED = (
     "test_a_typo_year_in_a_monthly_child_name_is_capped_and_deferred",
     "test_the_capped_window_keeps_todays_partition_and_not_only_the_oldest",

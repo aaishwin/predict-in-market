@@ -1,10 +1,3 @@
-"""Repro probe: run with `.venv/bin/python tests/platform/_qa_probe_f1_residue.py`.
-
-Not a test module (leading underscore, no `test_` prefix) -- the wiring for it lives in
-`test_logging_mask_qa_remediation.py`. This prints the traceback so the failing line is
-visible rather than inferred.
-"""
-
 import traceback
 from collections.abc import Iterator, Mapping
 from typing import Any

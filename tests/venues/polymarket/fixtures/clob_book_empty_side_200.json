@@ -1,0 +1,10 @@
+{
+  "market": "0x064d33e3f5703792aafa92bfb0ee10e08f461b1b34c02c1f02671892ede1609a",
+  "asset_id": "47044845753450022047436429968808601130811164131571549682541703866165095016290",
+  "hash": "0x1c4d2b7e9f0a3c5d8e6b1a2f4c7d9e0b3a5c6d8e1f2a4b7c9d0e3f5a6b8c1d2e",
+  "timestamp": "1765791660000",
+  "bids": [{ "price": "0.42", "size": "10" }],
+  "min_order_size": "5",
+  "tick_size": "0.01",
+  "neg_risk": false
+}

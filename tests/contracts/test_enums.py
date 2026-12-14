@@ -1,9 +1,3 @@
-"""Closed sets are closed: exact members, exact order, exact metric-label shape.
-
-Every enum here is a vocabulary the rest of the engine branches on, so a silently
-added or renamed member changes behaviour without changing a call site.
-"""
-
 import re
 from enum import StrEnum
 from typing import get_args
@@ -28,8 +22,6 @@ from pme.contracts.enums import (
 )
 from pme.platform.settings import QtyBasis as SettingsQtyBasis
 
-# Written out, not derived from the enum: deriving the expected value from the
-# thing under test proves nothing.
 REASON_CODE_VALUES = (
     "NO_BOOK",
     "MISSING_SIDE",
@@ -68,12 +60,6 @@ def test_reason_code_has_exactly_the_29_names_in_order() -> None:
 
 
 def test_rule_amended_and_rule_amendment_are_two_distinct_members() -> None:
-    """Two near-identical names are two members, each with its own value.
-
-    Read through `__members__` rather than as `ReasonCode.A is not ReasonCode.B`: the
-    two member literals are disjoint by construction, so a type checker reports the
-    direct comparison as a check that cannot fail.
-    """
     members = ReasonCode.__members__
 
     assert members["RULE_AMENDED"].value == "RULE_AMENDED"

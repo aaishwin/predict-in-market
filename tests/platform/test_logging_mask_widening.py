@@ -1,22 +1,3 @@
-"""`_mask` widening: `Mapping`, sets, and the tuple-subclass fallback.
-
-Oracles, in order of authority:
-
-* `src/pme/platform/logging.py`'s own stated scope -- redaction works on field names (a fixed
-  secret-key set) and on values exposing `get_secret_value()`, recursively; it does not scan
-  free text. A `set` of plain strings must therefore stay unchanged: that is the documented
-  boundary, and a test asserting otherwise would be asserting a contract that does not exist.
-* the pre-change body, reproduced verbatim below as `_mask_before_fix`, for the
-  no-regression direction. "No regression" means the two agree, not that the new behaviour
-  matches an assumption about the old one.
-* `configure_logging()`'s promise that a secret in a field never reaches the sink, for the
-  end-to-end cases.
-
-The last two sections pin the residues rather than pass over them: a `_fields` marker on a
-non-namedtuple now raises where it used to return, which drops the whole log line -- the exact
-failure the fallback exists to prevent. Both are characterisations of observed behaviour.
-"""
-
 import json
 import logging
 import types
@@ -28,7 +9,7 @@ import pytest
 import structlog
 from pydantic import BaseModel, SecretStr
 
-from pme.platform.logging import REDACTED, _mask, configure_logging
+from pme.platform.logging import _MAX_DEPTH, REDACTED, _hashable, _mask, configure_logging
 
 SECRET = "raw-secret-value"
 
@@ -38,8 +19,6 @@ class Point(namedtuple("Point", "x y")):
 
 
 class Pairs(tuple[Any, ...]):
-    """Tuple subclass with no `_fields` and a two-argument constructor."""
-
     __slots__ = ()
 
     def __new__(cls, left: Any, right: Any) -> "Pairs":
@@ -47,8 +26,6 @@ class Pairs(tuple[Any, ...]):
 
 
 class ExtraArgTuple(namedtuple("ExtraArgTuple", "x y")):
-    """Namedtuple whose reconstruction needs an argument that is not a field."""
-
     def __new__(cls, x: Any, y: Any, tag: Any) -> "ExtraArgTuple":
         instance = super().__new__(cls, x, y)
         instance.tag = tag  # type: ignore[attr-defined]
@@ -56,14 +33,10 @@ class ExtraArgTuple(namedtuple("ExtraArgTuple", "x y")):
 
 
 class FieldsOnAList(list):  # type: ignore[type-arg]
-    """Not a namedtuple, but it carries the marker the heuristic looks for."""
-
     _fields = ("a", "b")
 
 
 class ReadOnlyMapping(Mapping[str, Any]):
-    """A `Mapping` with no `MutableMapping` in its MRO: the shape the widening is for."""
-
     def __init__(self, data: dict[str, Any]) -> None:
         self._data = data
 
@@ -83,7 +56,6 @@ class Model(BaseModel):
 
 
 def _mask_before_fix(value: Any) -> Any:
-    """The body `_mask` had before the change, per the code under review."""
     if hasattr(value, "get_secret_value"):
         return REDACTED
     if isinstance(value, MutableMapping):
@@ -114,15 +86,7 @@ def _lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines]
 
 
-# --- 1. `Mapping` widening -------------------------------------------------------------
-
-
 def test_a_mapping_proxy_is_redacted() -> None:
-    """`MappingProxyType` is read-only, so `MutableMapping` walked straight past it.
-
-    It is not exotic: `SomeClass.__dict__` is a mappingproxy, and `vars()` of a frozen
-    config is the usual way one arrives in a debug field.
-    """
     headers = types.MappingProxyType({"authorization": f"Bearer {SECRET}", "x-real": "keep"})
 
     masked = _mask(headers)
@@ -139,7 +103,6 @@ def test_a_custom_read_only_mapping_is_redacted() -> None:
 
 
 def test_a_mapping_proxy_nested_inside_a_list_is_redacted() -> None:
-    """Recursion still reaches it: the widening must not only apply at the top level."""
     masked = _mask([types.MappingProxyType({"api-key": SECRET})])
 
     assert masked == [{"api-key": REDACTED}]
@@ -158,7 +121,6 @@ def test_a_mapping_proxy_nested_inside_a_list_is_redacted() -> None:
     ],
 )
 def test_nothing_that_is_not_a_mapping_is_treated_as_one(value: Any) -> None:
-    """The widening must not start traversing values it used to return untouched."""
     masked = _mask(value)
 
     assert masked is value, f"{type(value)} was rebuilt as {type(masked)}"
@@ -172,9 +134,6 @@ def test_a_plain_dict_still_becomes_a_plain_dict() -> None:
 
     assert type(masked) is dict
     assert masked == {"authorization": REDACTED, "kept": [1, 2]}
-
-
-# --- 2. `set` / `frozenset` -------------------------------------------------------------
 
 
 @pytest.mark.parametrize("factory", [set, frozenset])
@@ -198,11 +157,6 @@ def test_an_empty_set_keeps_its_type(factory: Any) -> None:
 
 @pytest.mark.parametrize("factory", [set, frozenset])
 def test_a_set_of_plain_strings_is_unchanged_because_redaction_is_key_based(factory: Any) -> None:
-    """Documented scope, confirmed rather than assumed: no free-text scanning anywhere.
-
-    The same string in a `list` or as a dict value is left alone too, so the set case creates
-    no new leak -- and a caller who needs it redacted passes a field name or a `SecretStr`.
-    """
     value = factory({"authorization: Bearer " + SECRET, "visible"})
 
     assert _mask(value) == value
@@ -212,18 +166,28 @@ def test_a_set_of_plain_strings_is_unchanged_because_redaction_is_key_based(fact
     }
 
 
-# --- 3. tuple subclasses and the list fallback -----------------------------------------
+@pytest.mark.parametrize(
+    ("value", "expected", "before_raises"),
+    [
+        pytest.param(
+            Pairs(SecretStr(SECRET), 2), [REDACTED, 2], True, id="tuple-subclass-no-fields"
+        ),
+        pytest.param(ExtraArgTuple(1, 2, "t"), [1, 2], True, id="namedtuple-extra-arg"),
+        pytest.param(FieldsOnAList([1, 2]), [1, 2], False, id="fields-marker-on-list"),
+    ],
+)
+def test_a_not_rebuildable_container_falls_back_to_a_list(
+    value: Any, expected: list[Any], before_raises: bool
+) -> None:
+    masked = _mask(value)
 
-
-def test_a_tuple_subclass_without_fields_falls_back_to_a_list() -> None:
-    """`Pairs` cannot be rebuilt from one iterable; the values matter more than the type."""
-    assert _mask(Pairs(SecretStr(SECRET), 2)) == [REDACTED, 2]
-
-
-def test_the_pre_fix_body_raises_on_that_subclass() -> None:
-    """Evidence the fallback is new behaviour and not a coincidence of both bodies."""
-    with pytest.raises(TypeError):
-        _mask_before_fix(Pairs(1, 2))
+    assert masked == expected
+    assert type(masked) is list, f"type changed: {type(value)} -> {type(masked)}"
+    if before_raises:
+        with pytest.raises(TypeError):
+            _mask_before_fix(value)
+    else:
+        assert _outcome(_mask_before_fix, value)[0] == "returned"
 
 
 def test_a_plain_tuple_stays_a_tuple_and_an_empty_one_stays_empty() -> None:
@@ -241,36 +205,7 @@ def test_a_namedtuple_stays_a_namedtuple() -> None:
     assert SECRET not in repr(masked)
 
 
-def test_a_namedtuple_needing_an_extra_constructor_argument_falls_back_to_a_list() -> None:
-    """`ExtraArgTuple.__new__` wants an argument that is not a field, so it cannot be rebuilt.
-
-    The pre-fix body raised `TypeError` and dropped the whole log line; the rebuild is now
-    guarded and the masked list comes back.
-    """
-    assert _mask(ExtraArgTuple(1, 2, "t")) == [1, 2]
-
-
-def test_a_fields_marker_on_a_list_subclass_falls_back_to_a_list() -> None:
-    """`_fields` is only a heuristic: a list subclass can carry it and still not be a namedtuple.
-
-    Splatting into `list.__init__` raises, so the rebuild is guarded and the masked list is
-    returned. The line survives; that is the trade-off the fallback makes.
-    """
-    assert _outcome(_mask_before_fix, FieldsOnAList([1, 2]))[0] == "returned"
-    assert _outcome(_mask, FieldsOnAList([1, 2])) == ("returned", (list, [1, 2]))
-
-
-# --- 4. a set of tuple subclasses: the two changes interact ---------------------------
-
-
 def test_a_set_of_a_non_rebuildable_tuple_subclass_stays_hashable_and_redacts() -> None:
-    """DEFECT F1, fixed: the set traversal met the list fallback and raised on a set member.
-
-    A list is unhashable, so rebuilding the set from the masked elements raised `TypeError:
-    unhashable type: 'list'` and dropped the whole log call -- inverting the trade-off the
-    fallback exists to make. The set branch now rebuilds an unhashable result as a tuple, so
-    the member stays hashable and the secret is still masked.
-    """
     element = Pairs(SecretStr(SECRET), 2)
 
     assert hash(element) is not None
@@ -280,7 +215,6 @@ def test_a_set_of_a_non_rebuildable_tuple_subclass_stays_hashable_and_redacts() 
 
 
 def test_a_set_of_a_namedtuple_with_an_extra_constructor_arg_stays_hashable() -> None:
-    """Same class, reached through the `_fields` branch: `ExtraArgTuple` is hashable."""
     element = ExtraArgTuple(1, 2, "t")
 
     assert hash(element) is not None
@@ -290,11 +224,6 @@ def test_a_set_of_a_namedtuple_with_an_extra_constructor_arg_stays_hashable() ->
 def test_end_to_end_a_set_of_tuple_subclasses_still_emits_one_redacted_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """F1's consequence, now closed: one JSON line, and the secret never reaches the renderer.
-
-    The renderer stringifies a set rather than emitting a list, so the assertion is on the
-    secret's absence and the masked value's presence, not on the container's shape.
-    """
     configure_logging()
 
     structlog.get_logger().info("set field", keys={Pairs(SecretStr(SECRET), 2)})
@@ -304,9 +233,6 @@ def test_end_to_end_a_set_of_tuple_subclasses_still_emits_one_redacted_line(
     payload = json.loads(lines[0])
     assert SECRET not in json.dumps(payload), "the secret reached the renderer"
     assert REDACTED in payload["keys"], payload["keys"]
-
-
-# --- 5. end to end through structlog ---------------------------------------------------
 
 
 def test_a_frozenset_field_renders_on_one_line_with_the_secret_masked(
@@ -341,7 +267,6 @@ def test_a_mapping_proxy_field_renders_on_one_line_with_the_secret_masked(
 def test_a_deeply_nested_mixed_container_still_redacts(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The shapes together: proxy inside a frozenset inside a list inside a dict."""
     configure_logging()
 
     structlog.get_logger().info(
@@ -358,3 +283,63 @@ def test_a_deeply_nested_mixed_container_still_redacts(
     payloads = _lines(capsys)
     assert len(payloads) == 1, f"the log call did not emit exactly one line: {payloads!r}"
     assert SECRET not in json.dumps(payloads), payloads
+
+
+def _nest(container: type, depth: int, leaf: Any) -> Any:
+    value: Any = leaf
+    for _ in range(depth):
+        value = {"inner": value} if container is dict else [value]
+    return value
+
+
+def test_the_depth_bound_is_32() -> None:
+    assert _MAX_DEPTH == 32
+
+
+def test_a_200_level_nested_dict_with_a_secret_at_the_bottom_leaks_nothing() -> None:
+    deep = _nest(dict, 200, {"authorization": SECRET})
+
+    masked = _mask(deep)
+
+    assert type(masked) is dict
+    assert REDACTED in repr(masked)
+    assert SECRET not in repr(masked)
+    assert masked == _nest(dict, _MAX_DEPTH, REDACTED)
+
+
+def test_hashable_truncates_a_200_level_nested_dict_at_the_bound() -> None:
+    deep = _nest(dict, 200, {"authorization": SECRET})
+
+    converted = _hashable(deep)
+
+    assert SECRET not in repr(converted)
+    assert hash(converted) is not None
+    assert converted == _hashable(_nest(dict, _MAX_DEPTH, REDACTED))
+
+
+@pytest.mark.parametrize("container", [dict, list], ids=["dict-chain", "list-chain"])
+@pytest.mark.parametrize("depth", [_MAX_DEPTH - 1, _MAX_DEPTH], ids=["under-bound", "at-bound"])
+def test_a_nesting_depth_just_under_the_bound_still_masks_by_key_name(
+    container: type, depth: int
+) -> None:
+    leaf = "authorization" if container is dict else "secret"
+    nested = _nest(container, depth, {leaf: SECRET})
+    expected_leaf = {leaf: REDACTED} if depth < _MAX_DEPTH else REDACTED
+
+    masked = _mask(nested)
+
+    assert masked == _nest(container, depth, expected_leaf)
+    assert SECRET not in repr(masked)
+
+
+def test_a_shallow_structure_keeps_its_shape_and_container_types() -> None:
+    value = {"a": [1, {"authorization": SECRET}, (2, 3)], "b": {"c": SecretStr(SECRET)}}
+
+    masked = _mask(value)
+
+    assert masked == {"a": [1, {"authorization": REDACTED}, (2, 3)], "b": {"c": REDACTED}}
+    assert type(masked) is dict
+    assert type(masked["a"]) is list
+    assert type(masked["a"][1]) is dict
+    assert type(masked["a"][2]) is tuple
+    assert type(masked["b"]) is dict

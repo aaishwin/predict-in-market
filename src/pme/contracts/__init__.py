@@ -1,11 +1,3 @@
-"""The canonical vocabulary every later module imports (anchor line 568).
-
-One package, flat modules, and nothing outside the standard library, pydantic
-and this package: `pme.contracts` sits on the lowest line of the layer contract,
-beside `pme.platform`, and the two may not import each other. That is why a
-validation failure is a returned `Refusal` and never a metric increment.
-"""
-
 from .book import (
     AgeBasis,
     BookDelta,

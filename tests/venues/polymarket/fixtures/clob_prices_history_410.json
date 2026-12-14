@@ -1,0 +1,9 @@
+{
+  "http_status": 410,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": "this endpoint has been retired; price history is served by data-api.polymarket.com/v2/prices-history"
+  }
+}

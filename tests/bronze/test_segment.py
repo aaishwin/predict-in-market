@@ -1,10 +1,3 @@
-"""The bronze frame contract: Parquet schema order, sort order, ts bounds, sidecar.
-
-These are the invariants the writer relies on, so each one is pinned literally
-rather than inferred: a reordered column, an `Int32` timestamp or a `first_ts_ms`
-taken from the venue clock must fail here instead of in a replay six weeks later.
-"""
-
 import json
 from datetime import date
 from pathlib import Path
@@ -25,9 +18,6 @@ from pme.bronze.segment import (
     sidecar_json,
 )
 
-# Instances, not the dtype classes: `Schema.items()` yields instances, and
-# `pl.String() == pl.Utf8` is how polars compares a dtype. Spelled out so a
-# reordering or a widened dtype is a failure here rather than a silent change.
 EXPECTED_SCHEMA = [
     ("market_id", pl.String()),
     ("ts_recv_ms", pl.Int64()),
@@ -82,11 +72,7 @@ def segment(**overrides: Any) -> Segment:
     return Segment(**fields)
 
 
-# --- schema -----------------------------------------------------------------------------
-
-
 def test_bronze_schema_order_and_dtypes_are_pinned() -> None:
-    # `pl.Schema` instantiates the dtype classes and keeps declaration order.
     assert list(pl.Schema(BRONZE_SCHEMA).items()) == EXPECTED_SCHEMA
 
 
@@ -96,7 +82,6 @@ def test_frames_to_frame_builds_the_declared_schema() -> None:
 
 
 def test_parquet_round_trip_preserves_order_dtypes_and_payload_bytes(tmp_path: Path) -> None:
-    # Binary must survive exactly: NUL bytes, an empty payload, and >1 MiB.
     big = b"\x00\x01" * 600_000
     payloads = [b"", b"\x00\x00\x00", b'{"a":1}', big]
     frames = [
@@ -113,9 +98,6 @@ def test_parquet_round_trip_preserves_order_dtypes_and_payload_bytes(tmp_path: P
     assert len(read["payload"].to_list()[3]) == len(big) > 1 << 20
 
 
-# --- sort -------------------------------------------------------------------------------
-
-
 def test_sort_is_by_market_id_then_ts_recv_ms() -> None:
     frames = [
         frame(market_id="b", ts_recv_ms=30),
@@ -128,8 +110,6 @@ def test_sort_is_by_market_id_then_ts_recv_ms() -> None:
 
 
 def test_sort_is_stable_for_equal_keys() -> None:
-    # Same (market_id, ts_recv_ms); arrival order must survive, so a replay of the
-    # same batch writes identical bytes.
     frames = [
         frame(ts_recv_ms=5, payload=b"first", seq=1),
         frame(ts_recv_ms=5, payload=b"second", seq=2),
@@ -138,8 +118,6 @@ def test_sort_is_stable_for_equal_keys() -> None:
 
 
 def test_sort_ignores_ts_exchange_ms_including_none() -> None:
-    # `ts_exchange_ms` is not a sort key, so a venue clock that is absent or skewed
-    # cannot reorder the file. `nulls_last` therefore never applies to it.
     with_none = frames_to_frame(
         [
             frame(market_id="a", ts_recv_ms=1, ts_exchange_ms=None),
@@ -159,21 +137,13 @@ def test_sort_ignores_ts_exchange_ms_including_none() -> None:
 
 
 def test_empty_input_is_an_empty_frame_with_the_schema() -> None:
-    # Deliberate, not an error: a rotation boundary can fire with nothing buffered,
-    # and the writer's flush path should have one shape. The writer decides whether
-    # to persist it; a zero-row frame here is still exactly typed.
     empty = frames_to_frame([])
     assert empty.height == 0
     assert [(name, dtype) for name, dtype in empty.schema.items()] == EXPECTED_SCHEMA
     assert segment_ts_bounds([]) == (None, None)
 
 
-# --- ts bounds --------------------------------------------------------------------------
-
-
 def test_bounds_come_from_ts_recv_ms_not_ts_exchange_ms() -> None:
-    # The venue clock is reversed against arrival order: a min/max over it would
-    # return (1000, 3000) where the answer is (10, 30).
     frames = [
         frame(ts_recv_ms=10, ts_exchange_ms=3000),
         frame(ts_recv_ms=30, ts_exchange_ms=1000),
@@ -186,9 +156,6 @@ def test_bounds_of_one_frame_are_its_ts_recv_ms() -> None:
     assert segment_ts_bounds([frame(ts_recv_ms=42, ts_exchange_ms=None)]) == (42, 42)
 
 
-# --- plausibility predicate -------------------------------------------------------------
-
-
 def test_plausible_ts_recv_ms_is_24h_either_side() -> None:
     now_s = 1_700_000_000.0
     now_ms = 1_700_000_000_000
@@ -198,11 +165,7 @@ def test_plausible_ts_recv_ms_is_24h_either_side() -> None:
     assert is_plausible_ts_recv_ms(now_ms - day_ms, now_s)
     assert not is_plausible_ts_recv_ms(now_ms + day_ms + 1, now_s)
     assert not is_plausible_ts_recv_ms(now_ms - day_ms - 1, now_s)
-    # A microsecond/millisecond confusion lands far outside the window.
     assert not is_plausible_ts_recv_ms(int(now_s * 1_000_000), now_s)
-
-
-# --- RawFrame validation ----------------------------------------------------------------
 
 
 @pytest.mark.parametrize("payload", [b"", b"\x00", "text", bytearray(b"x"), memoryview(b"x")])
@@ -249,12 +212,8 @@ def test_raw_frame_rejects_bool_and_bad_fields() -> None:
         )
 
 
-# --- segment_row ------------------------------------------------------------------------
-
-
 def test_segment_row_is_exactly_the_raw_segment_columns() -> None:
     row = segment_row(segment())
-    # `created_at` is omitted: the table's server default owns it.
     assert list(row) == [
         "dt",
         "venue",
@@ -276,9 +235,6 @@ def test_segment_row_allows_null_bounds() -> None:
     row = segment_row(segment(first_ts_ms=None, last_ts_ms=None, row_count=0))
     assert row["first_ts_ms"] is None
     assert row["last_ts_ms"] is None
-
-
-# --- sidecar ----------------------------------------------------------------------------
 
 
 def test_sidecar_json_is_canonical_and_round_trips() -> None:

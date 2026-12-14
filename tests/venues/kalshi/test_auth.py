@@ -1,15 +1,3 @@
-"""The Kalshi signer, the pre-sign string and the clock-skew guard (P6-D2).
-
-No private key is ever committed: every key here is generated into `tmp_path` at run time,
-and the PEMs are written only so `Signer.from_path` can be exercised against real files.
-
-Two cases exist because the classic miss is invisible in any single one of them. The
-signature must cover the `/trade-api/v2` prefix, and the same request must presign
-identically whether it arrives as a `base_url`-relative path or an absolute URL; a suite
-that only builds one shape passes while every live call is rejected with
-`INVALID_API_KEY_SIGNATURE`.
-"""
-
 import base64
 import re
 from pathlib import Path
@@ -43,7 +31,6 @@ def write_pem(
     key: object,
     fmt: serialization.PrivateFormat = serialization.PrivateFormat.PKCS8,
 ) -> Path:
-    """Write an unencrypted PEM to `tmp_path`; nothing here ever touches the repository."""
     pem = key.private_bytes(  # type: ignore[attr-defined]
         encoding=serialization.Encoding.PEM,
         format=fmt,
@@ -59,7 +46,6 @@ def rsa_key() -> rsa.RSAPrivateKey:
 
 
 def test_an_rsa_signature_verifies_over_the_exact_presign_string() -> None:
-    """Verifying with `DIGEST_LENGTH` also proves the salt is not `MAX_LENGTH`."""
     key = rsa_key()
     signer = Signer("key-id", key, FakeClock())
     message = presign_string(TS_MS, "GET", MARKETS_PATH).encode()
@@ -76,7 +62,6 @@ def test_an_ed25519_signature_verifies_over_the_exact_presign_string() -> None:
 
 
 def test_a_relative_and_an_absolute_httpx_request_presign_to_the_same_string() -> None:
-    """The prefix trap: `base_url`-relative and absolute must both keep `/trade-api/v2`."""
     with httpx.Client(base_url=BASE_URL) as client:
         relative = client.build_request("GET", "/markets?limit=1")
         absolute = client.build_request("GET", MARKETS_URL)
@@ -115,7 +100,6 @@ def test_the_method_is_uppercased_into_the_presign_string() -> None:
 def test_from_path_loads_a_pkcs8_and_a_traditional_rsa_pem_identically(
     tmp_path: Path,
 ) -> None:
-    """A PKCS#8 banner names no algorithm, so the key type comes from the parsed object."""
     key = rsa_key()
     pkcs8 = write_pem(tmp_path, "pkcs8.pem", key, serialization.PrivateFormat.PKCS8)
     traditional = write_pem(
@@ -161,7 +145,6 @@ def test_headers_carry_the_three_venue_headers_and_a_decimal_timestamp() -> None
     assert headers[ACCESS_KEY_HEADER] == "key-id"
     assert headers[ACCESS_TIMESTAMP_HEADER] == "1700000000000"
     assert headers[ACCESS_TIMESTAMP_HEADER].isdigit()
-    # The signature belongs to the timestamp in the same header set, not to a cached one.
     message = presign_string(int(headers[ACCESS_TIMESTAMP_HEADER]), "GET", MARKETS_PATH).encode()
     key.public_key().verify(
         base64.b64decode(headers[ACCESS_SIGNATURE_HEADER]), message, PSS, hashes.SHA256()
@@ -169,7 +152,6 @@ def test_headers_carry_the_three_venue_headers_and_a_decimal_timestamp() -> None
 
 
 def test_a_frozen_clock_repeats_the_timestamp_and_an_advancing_one_does_not() -> None:
-    """Ed25519 is deterministic, so a repeated signature proves the timestamp did not move."""
     clock = FakeClock(now=1_700_000_000.0)
     signer = Signer("key-id", ed25519.Ed25519PrivateKey.generate(), clock)
 
@@ -197,5 +179,4 @@ def test_a_401_timestamp_expiry_is_a_clock_fault() -> None:
     ],
 )
 def test_every_other_response_is_not_a_clock_fault(status: int, error_code: str | None) -> None:
-    """A credential 401 must not be reported as a clock fault; anything else returns."""
     raise_for_clock_skew(status, error_code)

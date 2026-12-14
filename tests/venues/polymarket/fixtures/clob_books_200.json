@@ -1,0 +1,24 @@
+[
+  {
+    "market": "0x064d33e3f5703792aafa92bfb0ee10e08f461b1b34c02c1f02671892ede1609a",
+    "asset_id": "28182404005967940652495463228537840901055649726248190462854914416579180110833",
+    "hash": "0x6f9a1f13a33b3fdd8a1e65de1b8e3bb7c0c5f0d0a0dd2e0d1a1f2a3b4c5d6e7f",
+    "timestamp": "1765791600000",
+    "bids": [{ "price": "0.49", "size": "25" }],
+    "asks": [{ "price": "0.51", "size": "60" }],
+    "min_order_size": "5",
+    "tick_size": "0.01",
+    "neg_risk": false
+  },
+  {
+    "market": "0xa467b14d51f01b957109d9cbb1d6c124fab2a089d52ed8f471d23c2812e743b7",
+    "asset_id": "32338220190071351435772801779725302244575775216413325951443816017994629993401",
+    "hash": "0x8b2e5d1f7a9c3e0b4d6f8a1c2e4b7d9f0a3c5e8b1d4f6a9c2e5b8d1f3a6c9e4b",
+    "timestamp": "1765791600000",
+    "bids": [{ "price": "0.011", "size": "1200" }],
+    "asks": [{ "price": "0.012", "size": "900" }],
+    "min_order_size": "5",
+    "tick_size": "0.001",
+    "neg_risk": false
+  }
+]

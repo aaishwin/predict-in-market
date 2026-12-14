@@ -1,0 +1,10 @@
+{
+  "http_status": 425,
+  "headers": {
+    "content-type": "text/html; charset=utf-8",
+    "retry-after": "2"
+  },
+  "body": {
+    "detail": "the venue is restarting; retry after the stated delay"
+  }
+}

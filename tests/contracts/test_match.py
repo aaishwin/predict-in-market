@@ -1,17 +1,3 @@
-"""Matching evidence: five hard gates, and AUTO is a conjunction (anchor lines 152, 282-307).
-
-The oracle is the anchor, not `src/pme/contracts/match.py`:
-
-- "A pair is equivalent only when every hard gate passes. Gates read canonical
-  fields; no scores." (line 282)
-- "`AUTO` needs every hard gate true ... Soft scores are stored as per-rule
-  components, never one opaque number." (line 152)
-
-So the only constructor that may reach `Tier.AUTO` is one carrying all five gates
-exactly once and all of them `PASS`, and the only legal soft evidence is a mapping
-of rule name to score.
-"""
-
 from typing import Any
 
 import pytest
@@ -28,12 +14,10 @@ from pme.contracts.match import (
 
 
 def _gates(outcome: GateOutcome = GateOutcome.PASS) -> tuple[GateResult, ...]:
-    """One `GateResult` per required gate, all carrying the chosen outcome."""
     return tuple(GateResult(gate=gate, outcome=outcome) for gate in REQUIRED_GATES)
 
 
 def _gates_with_fail_and_unknown() -> tuple[GateResult, ...]:
-    """H2 fails, H3 is undecidable, the rest pass: the REVIEW shape."""
     outcomes = (
         GateOutcome.PASS,
         GateOutcome.FAIL,
@@ -65,9 +49,6 @@ def test_the_required_gate_set_is_h1_to_h5() -> None:
     assert tuple(gate.value for gate in REQUIRED_GATES) == ("H1", "H2", "H3", "H4", "H5")
 
 
-# --- exactly once, no more, no less ------------------------------------------
-
-
 def test_four_gates_with_h5_missing_are_refused() -> None:
     with pytest.raises(ValidationError):
         _evidence(gates=_gates()[:-1])
@@ -96,9 +77,6 @@ def test_no_gates_at_all_are_refused() -> None:
         _evidence(gates=())
 
 
-# --- AUTO is a conjunction ---------------------------------------------------
-
-
 def test_auto_with_one_undecidable_gate_is_refused() -> None:
     gates = list(_gates())
     gates[2] = GateResult(gate=GateId.H3, outcome=GateOutcome.UNKNOWN)
@@ -120,9 +98,6 @@ def test_auto_with_all_five_gates_passing_constructs() -> None:
     assert [result.outcome for result in evidence.gates] == [GateOutcome.PASS] * 5
 
 
-# --- REVIEW keeps every gate readable ---------------------------------------
-
-
 def test_review_accepts_a_failing_and_an_undecidable_gate() -> None:
     evidence = _evidence(tier=Tier.REVIEW, gates=_gates_with_fail_and_unknown())
 
@@ -137,9 +112,6 @@ def test_review_accepts_a_failing_and_an_undecidable_gate() -> None:
     ]
 
 
-# --- soft components stay per rule ------------------------------------------
-
-
 def test_per_rule_soft_components_construct() -> None:
     evidence = _evidence(soft_components={"subject": 30, "threshold": 20})
 
@@ -148,8 +120,6 @@ def test_per_rule_soft_components_construct() -> None:
 
 @pytest.mark.parametrize("aggregate_name", ["score", "total", "similarity", "SOFT_SCORE"])
 def test_one_opaque_soft_number_is_refused(aggregate_name: str) -> None:
-    # Anchor line 152: per-rule components, never one opaque number. The guard is
-    # case-insensitive, so a capitalised aggregate must fail too.
     with pytest.raises(ValidationError):
         _evidence(soft_components={aggregate_name: 80})
 
@@ -157,9 +127,6 @@ def test_one_opaque_soft_number_is_refused(aggregate_name: str) -> None:
 def test_mixing_a_per_rule_component_and_an_aggregate_is_refused() -> None:
     with pytest.raises(ValidationError):
         _evidence(soft_components={"subject": 30, "score": 50})
-
-
-# --- both claim hashes are mandatory ----------------------------------------
 
 
 def test_a_missing_claim_hash_is_refused() -> None:

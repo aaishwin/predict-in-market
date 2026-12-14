@@ -1,11 +1,3 @@
-"""The Bronze writer's state machines, with no Docker, no PostgreSQL and no S3.
-
-The three seams the writer was built around are faked here: `ObjectStore`, the
-`raw_segment` insert callable, and `Clock`. Everything asserted is an observable of the real
-drainer thread, the real Parquet files and the real spill directory — except `_thread`, which
-is the only way to prove `write_batch` starts nothing.
-"""
-
 import gc
 import hashlib
 import io
@@ -32,8 +24,6 @@ VENUE = "kalshi"
 CHANNEL = "orderbook_delta"
 PREFIX = "bronze"
 
-# 2023-11-14T22:13:20Z. Every frame is placed relative to it, so a test never reads a clock
-# for its own expectations.
 BASE_MS = 1_700_000_000_000
 DAY_MS = 86_400_000
 
@@ -61,8 +51,6 @@ def batch(count: int, *, market_id: str = "m") -> list[RawFrame]:
 
 
 class FakeStore:
-    """An in-memory `ObjectStore` with a failure switch and an optional stall."""
-
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.puts: list[str] = []
@@ -90,8 +78,6 @@ class FakeStore:
 
 
 class FakeInserter:
-    """Records segments; a repeated `(venue, channel, sha256, dt)` is a duplicate."""
-
     def __init__(self) -> None:
         self.segments: list[Segment] = []
         self.fail_with: BaseException | None = None
@@ -118,8 +104,6 @@ def _settings(spill_dir: Path, **overrides: object) -> Settings:
         "spill_buffer_bytes": 1 << 30,
     }
     values.update(overrides)
-    # The required settings come from the environment, which `tests/conftest.py` supplies; only
-    # the bronze fields above are under test here.
     return Settings().model_copy(update=values)  # type: ignore[call-arg]
 
 
@@ -138,7 +122,6 @@ class Harness:
 
 @pytest.fixture
 def build(tmp_path: Path) -> Iterator[Callable[..., Harness]]:
-    """A writer wired to fakes, closed at teardown so no thread outlives the test."""
     created: list[BronzeWriter] = []
 
     def factory(**overrides: object) -> Harness:
@@ -152,8 +135,6 @@ def build(tmp_path: Path) -> Iterator[Callable[..., Harness]]:
             store=store,
             insert=insert,
             clock=clock,
-            # One attempt: a failing store must not sleep through the jitter schedule in a
-            # test. The retry policy itself is tested in `tests/platform/test_retry.py`.
             retry=RetryPolicy(max_attempts=1),
         )
         created.append(writer)
@@ -182,11 +163,7 @@ def _frames_in(blob: bytes) -> pl.DataFrame:
     return pl.read_parquet(io.BytesIO(blob))
 
 
-# ---------------------------------------------------------------------------- rotation
-
-
 def test_rotate_seconds_flushes_exactly_once(build: Callable[..., Harness]) -> None:
-    """300 s of monotonic time is one flush, and the next tick writes nothing more."""
     harness = build()
     assert harness.writer.append(frame())
 
@@ -203,14 +180,11 @@ def test_rotate_seconds_flushes_exactly_once(build: Callable[..., Harness]) -> N
 def test_utc_day_rollover_yields_one_segment_per_day(
     build: Callable[..., Harness],
 ) -> None:
-    """A 00:00 UTC rollover splits, and every key's `dt=`/`hour=` agrees with its own frames."""
     harness = build()
     midnight_ms = (BASE_MS // DAY_MS) * DAY_MS + DAY_MS
     assert harness.writer.append(frame(midnight_ms - 1))
     assert harness.writer.append(frame(midnight_ms))
 
-    # The boundary itself closes the previous file; the new run then keeps its own rotation
-    # window, so it is written by `flush()` here rather than immediately.
     assert _wait_until(lambda: len(harness.insert.segments) == 1)
     assert harness.insert.segments[0].dt == date(2023, 11, 14)
     assert harness.writer.flush()
@@ -222,8 +196,6 @@ def test_utc_day_rollover_yields_one_segment_per_day(
         assert parsed.dt == segment.dt
         assert parsed.hour == segment.hour
         days.add(segment.dt)
-        # The prefix is not merely consistent with the row: it is consistent with every frame
-        # in the file, which is what a replay reads.
         for ts_recv_ms in _frames_in(harness.store.objects[segment.object_key])["ts_recv_ms"]:
             assert dt_hour(ts_recv_ms) == (segment.dt, segment.hour)
     assert len(days) == 2
@@ -235,32 +207,18 @@ def test_epoch_change_yields_two_segments(build: Callable[..., Harness]) -> None
     assert harness.writer.append(frame(BASE_MS + 1, conn_epoch=1))
     assert harness.writer.append(frame(BASE_MS + 2, conn_epoch=2))
 
-    # The reconnect closes the first epoch's file without waiting for a window; the second
-    # epoch's run is still open, so `flush()` is what writes it.
     assert _wait_until(lambda: len(harness.insert.segments) == 1)
     assert harness.writer.flush()
     assert [segment.epoch for segment in harness.insert.segments] == [1, 2]
     assert [segment.row_count for segment in harness.insert.segments] == [2, 1]
 
 
-# ---------------------------------------------------------------------------- the receive path
-
-
 def test_append_p99_stays_under_50us_while_the_store_stalls(
     build: Callable[..., Harness],
 ) -> None:
-    """`append` never waits on the store: it buffers while an upload sleeps for 2 s.
-
-    The bound is the plan's 50 us, and the measurement is built to survive a loaded CI host
-    without weakening it: 1000 samples (p99 tolerates 10 preempted ones rather than 2), the
-    cyclic GC off while timing so a collection is not scored as writer work, and three
-    attempts. A real regression — a store call, an unlocked gauge, a lock held across I/O —
-    shows in every attempt; a shared runner stealing the CPU for one sample does not.
-    """
     harness = build(bronze_rotate_bytes=1)
     harness.store.delay_s = 2.0
     assert harness.writer.append(frame())
-    # The drainer is now inside `put`, holding the drain lock and the store call.
     assert harness.store.in_put.wait(5.0)
 
     measured: list[float] = []
@@ -288,9 +246,6 @@ def test_append_p99_stays_under_50us_while_the_store_stalls(
 
 
 def test_append_refuses_only_at_the_buffer_bound(build: Callable[..., Harness]) -> None:
-    """A frame is refused at `BRONZE_BUFFER_BYTES`, counted `dropped`, never buffered."""
-    # Two frames of ~138 estimated bytes do not fit 200. Rotation is 1 MiB, so nothing drains
-    # and the bound is reached deterministically rather than by timing.
     harness = build(bronze_buffer_bytes=200)
     before = _counter("dropped")
 
@@ -300,19 +255,9 @@ def test_append_refuses_only_at_the_buffer_bound(build: Callable[..., Harness]) 
     assert _counter("dropped") == before + 1
 
 
-# ---------------------------------------------------------------------------- the drainer
-
-
 def test_a_drainer_exception_counts_dropped_and_the_thread_survives(
     build: Callable[..., Harness],
 ) -> None:
-    """An unexpected exception costs the batch, not the drainer.
-
-    `dropped`, not `error`: Decision 13 defines `error` as "not persisted this attempt,
-    recoverable from the spill", and an exception that escapes `_persist` before it can
-    queue anything leaves no sidecar for a retry to find. The frames are gone, so the
-    honest counter is the one that promises no retry.
-    """
     harness = build(bronze_rotate_bytes=1)
     before = _counter("dropped")
     harness.store.fail_with = ValueError("not an ObjectStoreError: escapes every handler")
@@ -330,7 +275,6 @@ def test_a_drainer_exception_counts_dropped_and_the_thread_survives(
 def test_implausible_ts_recv_ms_is_refused_and_never_written(
     build: Callable[..., Harness],
 ) -> None:
-    """Decision 17: a timestamp 48 h from the clock is `error`, and no object appears."""
     harness = build()
     before = _counter("error")
 
@@ -339,9 +283,6 @@ def test_implausible_ts_recv_ms_is_refused_and_never_written(
     assert _counter("error") == before + 1
     assert harness.store.objects == {}
     assert harness.insert.segments == []
-
-
-# ---------------------------------------------------------------------------- write_batch
 
 
 def test_write_batch_writes_two_segments_and_starts_no_thread(
@@ -363,7 +304,6 @@ def test_write_batch_writes_two_segments_and_starts_no_thread(
 
 
 def test_the_same_batch_twice_is_one_object_and_one_row(build: Callable[..., Harness]) -> None:
-    """The content-derived key makes a second flush a duplicate, and a duplicate is `ok`."""
     harness = build()
     before = _counter("ok")
     frames = batch(2)
@@ -380,7 +320,6 @@ def test_the_same_batch_twice_is_one_object_and_one_row(build: Callable[..., Har
 def test_identical_frames_produce_identical_parquet_bytes(
     build: Callable[..., Harness], tmp_path: Path
 ) -> None:
-    """The key is derived from the bytes, so Polars output has to be byte-stable (Remaining 3)."""
     first = build()
     second = build(bronze_spill_dir=tmp_path / "other-spill")
     frames = batch(4)
@@ -393,7 +332,6 @@ def test_identical_frames_produce_identical_parquet_bytes(
 
 
 def test_a_batch_spanning_midnight_is_split(build: Callable[..., Harness]) -> None:
-    """One key cannot describe frames in two partitions, so the batch is split."""
     harness = build()
     midnight_ms = (BASE_MS // DAY_MS) * DAY_MS + DAY_MS
 
@@ -401,9 +339,6 @@ def test_a_batch_spanning_midnight_is_split(build: Callable[..., Harness]) -> No
 
     assert len(segments) == 2
     assert segments[0].dt != segments[1].dt
-
-
-# ---------------------------------------------------------------------------- the spill
 
 
 def test_upload_failure_spills_the_file_and_its_sidecar(build: Callable[..., Harness]) -> None:
@@ -420,7 +355,6 @@ def test_upload_failure_spills_the_file_and_its_sidecar(build: Callable[..., Har
 
 
 def test_insert_failure_spills_the_sidecar_alone(build: Callable[..., Harness]) -> None:
-    """Decision 12: the frames are already in bronze, so only the pointer is pending."""
     harness = build()
     harness.insert.fail_with = MissingPartitionError("raw_segment has no partition attached")
 
@@ -450,9 +384,6 @@ def test_the_spill_drains_when_the_store_recovers(build: Callable[..., Harness])
 def test_a_one_file_spill_budget_evicts_the_oldest(
     build: Callable[..., Harness], tmp_path: Path
 ) -> None:
-    """`SPILL_BUFFER_BYTES` bounds the disk queue, and eviction counts exactly that file."""
-    # Phase one measures one segment's spill footprint, because the budget is a byte count and
-    # the test needs a budget that fits exactly one.
     probe = build()
     probe.store.fail_with = ObjectStoreError("store down")
     probe.writer.write_batch(batch(3, market_id="a"))
@@ -475,7 +406,6 @@ def test_a_one_file_spill_budget_evicts_the_oldest(
 
 
 def test_rehash_object_detects_a_corrupted_body(build: Callable[..., Harness]) -> None:
-    """Decision 9's proof: the digest of what comes back, not of what was sent."""
     harness = build()
     segment = harness.writer.write_batch(batch(2))[0]
     assert rehash_object(harness.store, segment.object_key) == segment.sha256
@@ -485,7 +415,6 @@ def test_rehash_object_detects_a_corrupted_body(build: Callable[..., Harness]) -
 
 
 def test_close_drains_what_is_buffered(build: Callable[..., Harness]) -> None:
-    """A close with a buffered window persists it, which is the SIGKILL-after-flush case."""
     harness = build()
     frames: Sequence[RawFrame] = batch(3)
     for item in frames:

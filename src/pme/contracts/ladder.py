@@ -1,18 +1,3 @@
-"""The edge ladder as a stored row (anchor lines 330-347, 962-977).
-
-A rung is a number or an explicit refusal, and the two never disagree: `value is
-None` if and only if `status` is `NOT_COMPUTED`, and a refusal always carries a
-non-empty reason. An unknown cost is never zero.
-
-Two shape rules come straight from the anchor:
-
-- `L0` is a rate in bps; `L1`-`L4` are totals in micros for the named clip
-  (anchor line 341). Nothing may be compared across the two scales, so rung 0
-  carries `bps` and rungs 1-4 carry `micros`;
-- `clip_micros` and `clip_basis` live once on the row, not inside each number
-  (anchor line 977), and every rung's basis must equal the clip's.
-"""
-
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
@@ -24,15 +9,11 @@ Direction = Literal["D1", "D2"]
 
 
 class Clip(_Frozen):
-    """A clip is a quantity plus its basis. A bare number cannot cross venues."""
-
     qty_micros: Micros = Field(gt=0)
     qty_basis: QtyBasis
 
 
 class Rung(_Frozen):
-    """One rung: a value with a unit, or a refusal with a reason."""
-
     value: int | None = None
     unit: Unit
     qty_basis: QtyBasis
@@ -55,8 +36,6 @@ class Rung(_Frozen):
 
 
 class EdgeLadder(_Frozen):
-    """The row every later consumer reads. `rungs` is fixed at five by construction."""
-
     pair_id: str = Field(min_length=1)
     direction: Direction
     clip_micros: Micros = Field(gt=0)
@@ -64,7 +43,6 @@ class EdgeLadder(_Frozen):
     realization: Realization
     fee_spec_version: str = Field(min_length=1)
     haircut_spec_version: str = Field(min_length=1)
-    # Anchor line 535: a zero here inflates L4, so it is rejected rather than defaulted.
     fill_risk_micros: StrictInt = Field(gt=0)
     market_version_a: str = Field(min_length=1)
     market_version_b: str = Field(min_length=1)
@@ -99,8 +77,6 @@ class EdgeLadder(_Frozen):
 
 
 class PaperFill(_Frozen):
-    """A simulated fill or an explicit rejection. Never a silent skip."""
-
     run_id: str = Field(min_length=1)
     ladder_id: str = Field(min_length=1)
     leg: int = Field(ge=1)
@@ -113,18 +89,6 @@ class PaperFill(_Frozen):
 
 
 def ladder_refusal(ladder: EdgeLadder) -> Refusal | None:
-    """The row-level guard failure, or `None` when the row reached the rungs.
-
-    Row-level guards run once per row, before any rung is attempted, and a
-    failure short-circuits the row with one code (anchor line 318). So a
-    row-level refusal is exactly the case where *every* rung is `NOT_COMPUTED`
-    for the same reason. A row with any computed rung reached the arithmetic and
-    has no row-level refusal.
-
-    Mixed reasons across rungs is a contract violation, not a state: the caller
-    built the row wrong. That check runs before the partial-row return, because
-    `L2` refused for `FEE_UNKNOWN` cannot leave `L3` refused for something else.
-    """
 
     refused = [rung for rung in ladder.rungs if rung.status == RungStatus.NOT_COMPUTED]
     if not refused:

@@ -1,0 +1,56 @@
+{
+  "markets": [
+    {
+      "id": "559651",
+      "question": "Xi Jinping out before 2027?",
+      "conditionId": "0xa467b14d51f01b957109d9cbb1d6c124fab2a089d52ed8f471d23c2812e743b7",
+      "slug": "xi-jinping-out-before-2027",
+      "endDate": "2027-01-01T04:59:00Z",
+      "description": "This market will resolve to \"Yes\" if China's General Secretary of the Communist Party, Xi Jinping, is removed from power for any length of time between July 3, 2025, and December 31, 2026, 11:59 PM ET. Otherwise, this market will resolve to \"No\".",
+      "groupItemTitle": "",
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0.0115\", \"0.9885\"]",
+      "clobTokenIds": "[\"32338220190071351435772801779725302244575775216413325951443816017994629993401\", \"25659310674993675562345759665114759892400026242514633218387667107987341231962\"]",
+      "positionIds": [
+        "895257453734540292493143124621755605615887197499956109032745153687078305792",
+        "895257453734540292493143124621755605615887197499956109032745153687078305793"
+      ],
+      "umaResolutionStatuses": "[]",
+      "clobRewards": [],
+      "active": true,
+      "closed": false,
+      "archived": false,
+      "acceptingOrders": true,
+      "orderMinSize": 5,
+      "orderPriceMinTickSize": 0.001,
+      "negRisk": false,
+      "version": "v1"
+    },
+    {
+      "id": "239826",
+      "question": "NBA: Will the Mavericks beat the Grizzlies by more than 5.5 points in their December 4 matchup?",
+      "conditionId": "0x064d33e3f5703792aafa92bfb0ee10e08f461b1b34c02c1f02671892ede1609a",
+      "slug": "nba-will-the-mavericks-beat-the-grizzlies-by-more-than-5pt5-points-in-their-december-4-matchup",
+      "endDate": "2021-12-04T00:00:00Z",
+      "description": "In the upcoming NBA game, scheduled for December 4: If the Dallas Mavericks win by over 5.5 points, the market will resolve to \"Yes\". If the Memphis Grizzlies lose by less than 5.5 points or win, the market will resolve \"No.\" If the game is not completed by December 11, 2021, the market will resolve 50-50.",
+      "groupItemTitle": "Mavericks by 5.5",
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0.15\", \"0.85\"]",
+      "clobTokenIds": "[\"28182404005967940652495463228537840901055649726248190462854914416579180110833\", \"47044845753450022047436429968808601130811164131571549682541703866165095016290\"]",
+      "positionIds": [
+        "895257453734540292493143124621755605615887197499956109032745153687078305792",
+        "895257453734540292493143124621755605615887197499956109032745153687078305793"
+      ],
+      "umaResolutionStatuses": "[]",
+      "clobRewards": [],
+      "closed": true,
+      "archived": false,
+      "acceptingOrders": false,
+      "orderMinSize": 5,
+      "orderPriceMinTickSize": 0.001,
+      "negRisk": false,
+      "version": "v2"
+    }
+  ],
+  "next_cursor": "eyJsaW1pdCI6MTAwLCJvZmZzZXQiOjEwMCwibmV4dCI6dHJ1ZX0"
+}

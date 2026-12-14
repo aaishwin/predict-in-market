@@ -1,15 +1,3 @@
-"""The Kalshi client: status decisions, the dual error shape, the retry loop and the bytes.
-
-pytest-asyncio is not a dependency, so every async body runs through `asyncio.run`. The
-transport is an `httpx.MockTransport` injected through `shared_client(client=...)`, which is
-how the whole suite runs with no network: it records the requests so the query string, the
-method and the signature headers can be asserted on the wire, not on a call log.
-
-`RecordingBudget` stands in for the token bucket so the charges are assertable, and it can
-advance a `FakeClock` per acquire: a real budget waits between attempts, so that is what
-makes "a fresh timestamp per attempt" observable instead of a same-millisecond accident.
-"""
-
 import asyncio
 import base64
 import json
@@ -24,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from pme.platform.clock import FakeClock
 from pme.platform.http import MAX_RESPONSE_BYTES, ResponseTooLarge
+from pme.platform.pagination import ExhaustedReason
 from pme.platform.retry import RetryPolicy
 from pme.platform.settings import settings
 from pme.venues.kalshi.auth import (
@@ -50,11 +39,9 @@ from pme.venues.kalshi.limits import (
     MARKETS,
     Endpoint,
 )
-from pme.venues.kalshi.pagination import ExhaustedReason
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BASE_URL = "https://api.elections.kalshi.com/trade-api/v2"
-# One retry costs 1 ms, so the retry cases stay free while still walking the schedule.
 FAST_POLICY = RetryPolicy(max_attempts=2, base_delay_s=0.001, max_delay_s=0.001)
 OK_BODY: dict[str, Any] = {"markets": []}
 
@@ -62,8 +49,6 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 class RecordingBudget:
-    """A `Budget` that records what was charged, and may move the clock per acquire."""
-
     def __init__(self, clock: FakeClock | None = None) -> None:
         self.charges: list[tuple[str, int]] = []
         self._clock = clock
@@ -89,7 +74,6 @@ def fetch(
     max_bytes: int = MAX_RESPONSE_BYTES,
     **get_kwargs: Any,
 ) -> tuple[KalshiResponse, RecordingBudget, list[httpx.Request]]:
-    """Run one `get` against a `MockTransport`: the result, the charges, the requests."""
     seen: list[httpx.Request] = []
 
     def record(request: httpx.Request) -> httpx.Response:
@@ -119,7 +103,6 @@ def fetch(
     return asyncio.run(go()), charges, seen
 
 
-# Case 1: every status reaches one decision, so a status added to the module has a case here.
 def test_every_status_maps_to_one_decision() -> None:
     statuses = [200, 201, 204, 301, 302, 304, 400, 401, 403, 404, 409, 418, 429, 500, 503]
     for status in statuses:
@@ -140,14 +123,12 @@ def test_every_status_maps_to_one_decision() -> None:
 def test_a_401_names_the_clock_only_when_the_timestamp_expired() -> None:
     expired = classify_status(401, "header_timestamp_expired")
     credential = classify_status(401, "authentication_error")
-    # Neither is retried: the answer will not change, and the operator action differs.
     assert isinstance(expired, Fail) and isinstance(credential, Fail)
     assert not expired.ok and not credential.ok
     assert "clock" in expired.reason
     assert "clock" not in credential.reason
 
 
-# Case 2: both documented error body shapes, and a body that is not JSON.
 def test_the_error_decoder_reads_both_documented_shapes() -> None:
     nested = (FIXTURES / "error_401_bogus_key.json").read_bytes()
     flat = json.dumps({"code": "bad_request", "message": "limit must be positive"}).encode()
@@ -161,7 +142,6 @@ def test_the_error_decoder_reads_both_documented_shapes() -> None:
     assert decode_error(b'{"error": "not an envelope"}', 400) == (None, None)
 
 
-# Case 3: a 429 is retried with a fresh timestamp, a 400 is never retried.
 def test_a_429_is_retried_with_a_fresh_timestamp() -> None:
     clock = FakeClock(now=1_700_000_000.0)
     signer = Signer("key-id", ed25519.Ed25519PrivateKey.generate(), clock)
@@ -202,7 +182,6 @@ def test_a_400_is_one_request_and_its_exact_bytes_are_handed_back() -> None:
     assert budget.charges == [("/markets", 1)]
 
 
-# Case 4: P6-D11, byte for byte, from a capture another task owns.
 def test_raw_is_the_exact_bytes_the_venue_sent() -> None:
     body = (FIXTURES / "markets_limit_1.json").read_bytes()
     result, _budget, _seen = fetch(
@@ -212,11 +191,9 @@ def test_raw_is_the_exact_bytes_the_venue_sent() -> None:
     assert isinstance(result, KalshiResponse)
     assert result.raw == body
     assert result.payload == json.loads(body)
-    # A re-serialisation of the decoded payload is a different byte string.
     assert json.dumps(result.payload).encode() != body
 
 
-# Case 5: the budget is charged per attempt, and per item on the batch.
 def test_the_budget_is_charged_per_attempt_and_per_item() -> None:
     _single, single_budget, _seen = fetch(ok, MARKETS)
     assert single_budget.charges == [("/markets", 1)]
@@ -235,7 +212,6 @@ def test_the_budget_is_charged_per_attempt_and_per_item() -> None:
     assert batch_budget.charges == [("/markets/orderbooks", 3), ("/markets/orderbooks", 3)]
 
 
-# Case 6: repeated `tickers` in request order, on a GET, and an undercharged batch refused.
 def test_a_batch_sends_repeated_tickers_in_request_order() -> None:
     _result, _budget, seen = fetch(
         lambda request: httpx.Response(200, json={"orderbooks": []}),
@@ -270,7 +246,6 @@ def test_a_batch_that_undercharges_itself_is_refused_before_any_request() -> Non
     assert budget.charges == []
 
 
-# Case 7: the table clamps the page size, and a null limit is not sent at all.
 def test_the_table_clamps_the_page_size_and_a_null_limit_is_not_sent() -> None:
     _result, _budget, clamped = fetch(ok, MARKETS, query={"limit": 5000})
     assert clamped[0].url.params["limit"] == "1000"
@@ -279,7 +254,6 @@ def test_the_table_clamps_the_page_size_and_a_null_limit_is_not_sent() -> None:
     assert "limit" not in absent[0].url.params
 
 
-# Case 8: `depth=0` means every level; an out-of-range depth never reaches the transport.
 def test_depth_zero_means_every_level_and_depth_101_never_sends() -> None:
     _result, _budget, seen = fetch(
         ok, MARKET_ORDERBOOK, path_params={"ticker": "T"}, query={"depth": 0}
@@ -306,7 +280,6 @@ def test_depth_zero_means_every_level_and_depth_101_never_sends() -> None:
     assert budget.charges == []
 
 
-# Case 9: the configured base URL is the request URL, and the signed path keeps the prefix.
 def test_the_settings_base_url_is_used_and_the_signed_path_keeps_the_prefix(tmp_path: Path) -> None:
     key = ed25519.Ed25519PrivateKey.generate()
     pem_path = tmp_path / "kalshi.pem"
@@ -320,7 +293,6 @@ def test_the_settings_base_url_is_used_and_the_signed_path_keeps_the_prefix(tmp_
     clock = FakeClock(now=1_700_000_000.0)
     signer = Signer.from_path("key-id", pem_path, clock)
 
-    # A public market-data GET says so: a signer being configured does not sign it.
     _public, _b, public_seen = fetch(
         ok,
         MARKETS,
@@ -349,7 +321,6 @@ def test_the_settings_base_url_is_used_and_the_signed_path_keeps_the_prefix(tmp_
     key.public_key().verify(base64.b64decode(request.headers[ACCESS_SIGNATURE_HEADER]), message)
 
 
-# Case 10: the clock-skew guard fires from the response, and only for its own code.
 def test_a_timestamp_401_raises_clock_skew_and_a_credential_401_is_returned() -> None:
     def expired(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": {"code": "header_timestamp_expired"}})
@@ -364,14 +335,12 @@ def test_a_timestamp_401_raises_clock_skew_and_a_credential_401_is_returned() ->
     assert len(seen) == 1
 
 
-# Case 11: an event_ticker-only or tickers-only request is one unpaged fetch.
 def test_single_fetch_reason_names_the_unpaged_requests() -> None:
     assert single_fetch_reason({"event_ticker": "KX-1"}) is ExhaustedReason.SINGLE_FETCH
     assert single_fetch_reason({"tickers": ("A", "B")}) is ExhaustedReason.SINGLE_FETCH
     assert single_fetch_reason({"status": "open"}) is None
 
 
-# Case 12: placeholder substitution, refusals that name the endpoint, and no path injection.
 def test_format_path_fills_one_placeholder_and_refuses_the_rest() -> None:
     assert format_path(MARKET_ORDERBOOK, ticker="T") == "/markets/T/orderbook"
 
@@ -383,8 +352,6 @@ def test_format_path_fills_one_placeholder_and_refuses_the_rest() -> None:
 
 
 def test_a_path_parameter_that_would_change_the_route_is_refused() -> None:
-    # `..` is the case a path shape cannot show: httpx normalises `/markets/../orderbook`
-    # to `/orderbook`, which is a different endpoint than the one the caller named.
     for value in ("", ".", "..", "T/../..", "T?x=1", "T#frag", "%2e%2e", "T\\..", "T 1", "T\n1"):
         with pytest.raises(ValueError, match="would change the path") as excinfo:
             format_path(MARKET_ORDERBOOK, ticker=value)
@@ -392,7 +359,6 @@ def test_a_path_parameter_that_would_change_the_route_is_refused() -> None:
         assert MARKET_ORDERBOOK.name in str(excinfo.value)
 
 
-# Case 13: the cap is enforced while reading, which is only true through `stream`.
 def test_a_body_over_the_cap_raises_before_it_is_buffered() -> None:
     requests: list[httpx.Request] = []
 
@@ -406,15 +372,12 @@ def test_a_body_over_the_cap_raises_before_it_is_buffered() -> None:
 
 
 def test_a_non_json_body_keeps_its_status_and_its_bytes() -> None:
-    # An empty payload with a non-2xx status means the body was not the documented shape;
-    # the status and the bytes still reach the caller, so a 429 cannot read as maintenance.
     body = b"<html>slow down</html>"
     limited, budget, seen = fetch(lambda request: httpx.Response(429, content=body), MARKETS)
     assert isinstance(limited, KalshiResponse)
     assert limited.status == 429
     assert limited.payload == {}
     assert limited.raw == body
-    # The retry schedule is spent, so the status is the answer and the caller decides.
     assert len(seen) == len(budget.charges) == 2
 
     ok_body = b"<html>maintenance</html>"
@@ -442,7 +405,6 @@ def test_an_exhausted_retry_is_handed_back() -> None:
     spent, budget, seen = fetch(
         lambda request: httpx.Response(429, json={"code": "rate_limited"}), MARKETS
     )
-    # The schedule is spent, so the status is the answer and the caller decides.
     assert isinstance(spent, KalshiResponse)
     assert spent.status == 429
     assert len(seen) == len(budget.charges) == 2
@@ -477,10 +439,4 @@ def test_a_query_value_that_is_not_an_integer_is_refused() -> None:
 
 
 def test_the_client_does_not_own_the_process_wide_pool() -> None:
-    """No per-caller close: one pool serves every venue package (P6-D9).
-
-    A `close()` on this class tore down the transport a sibling `KalshiClient` was still
-    using, so a caller could kill another caller's requests. Shutdown belongs to
-    `platform.http.close_shared_client()`.
-    """
     assert not hasattr(KalshiClient, "close")

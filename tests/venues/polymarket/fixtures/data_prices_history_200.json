@@ -1,0 +1,8 @@
+{
+  "history": [
+    { "t": 1765106400, "p": 0.0115, "resolution_seconds": 86400 },
+    { "t": 1765192800, "p": 0.012, "resolution_seconds": 86400 },
+    { "t": 1765279200, "p": 0.0115, "resolution_seconds": 86400 },
+    { "t": 1765365600, "p": 0.0125, "resolution_seconds": 0 }
+  ]
+}

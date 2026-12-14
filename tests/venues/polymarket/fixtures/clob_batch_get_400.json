@@ -1,0 +1,9 @@
+{
+  "http_status": 400,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": "invalid request: the token ids must be sent in the POST body"
+  }
+}

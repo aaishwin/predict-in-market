@@ -1,9 +1,3 @@
-"""The metric registry, declared once for every process (anchor lines 412-428).
-
-A metric is declared here only because an SLO rule in `deploy/alerts.yml` or a panel
-reads it. Adding a metric with neither is the thing the anchor forbids.
-"""
-
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 ws_reconnects_total = Counter("ws_reconnects_total", "Websocket reconnects", ["venue"])
@@ -63,8 +57,4 @@ replay_hash_total = Counter("replay_hash_total", "Replay hash comparisons by res
 
 
 def start_metrics_server(port: int) -> None:
-    """Exposition endpoint for a standalone process, exactly as the anchor names it.
-
-    The API process serves the same registry from `pme.api.app` instead.
-    """
     start_http_server(port)

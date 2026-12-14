@@ -1,10 +1,3 @@
-"""The signed-string boundary (anchor lines 126-128, 381, 552).
-
-Every probe here is about a number the venue published: a price below half a
-micro must refuse rather than become `0`, and off-grid text must refuse rather
-than be rounded into a price nobody published.
-"""
-
 import json
 import pathlib
 import time
@@ -20,6 +13,8 @@ from pydantic import BaseModel, ValidationError
 from pme.contracts.enums import ReasonCode
 from pme.contracts.quantity import Refusal, StrictInt
 from pme.contracts.scalars import (
+    _MAX_NUMERIC_CHARS,
+    _shown,
     is_on_tick,
     parse_count_micros,
     parse_fixed,
@@ -31,13 +26,10 @@ FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
 
 class _Strict(BaseModel):
-    """A strict int field: the shape that silently accepts `"10.00"` when lax."""
-
     n: StrictInt
 
 
 def _captured_34dp_price() -> str:
-    """The real 4.1e-7 quote from the capture, read from the fixture, not retyped."""
     payload = json.loads((FIXTURES / "gamma_price_34dp.json").read_text())
     prices: list[str] = json.loads(payload["outcomePrices"])
     return prices[0]
@@ -48,7 +40,6 @@ def test_parse_fixed_scales_two_decimal_places() -> None:
 
 
 def test_strict_int_field_rejects_the_string_the_parser_accepts() -> None:
-    # `Any` because the point is that the field, not the type checker, refuses it.
     bad_value: Any = "10.00"
     with pytest.raises(ValidationError):
         _Strict(n=bad_value)
@@ -76,8 +67,6 @@ def test_parse_price_micros_accepts_zero() -> None:
 
 @pytest.mark.parametrize("text", ["-0.000001", "-1", "-999"])
 def test_parse_price_micros_refuses_a_price_below_zero(text: str) -> None:
-    # A negative price is not a price. Refused at the boundary, because raising
-    # one layer down would kill a delta handler (anchor line 552).
     result = parse_price_micros(text)
     assert isinstance(result, Refusal)
     assert result.reason is ReasonCode.TICK_OFF_GRID
@@ -85,8 +74,6 @@ def test_parse_price_micros_refuses_a_price_below_zero(text: str) -> None:
 
 @pytest.mark.parametrize("text", ["1.000001", "1.5", "999"])
 def test_parse_price_micros_refuses_a_price_above_one_dollar(text: str) -> None:
-    # 1_000_000 micros is the top of the domain (anchor line 126); anything above
-    # it must refuse rather than saturate or wrap.
     result = parse_price_micros(text)
     assert isinstance(result, Refusal)
     assert result.reason is ReasonCode.TICK_OFF_GRID
@@ -110,21 +97,10 @@ def test_parse_fixed_refuses_non_numeric_and_blank_text(text: str) -> None:
 
 
 def test_parse_fixed_refuses_an_off_grid_price_instead_of_rounding_it() -> None:
-    # 7 dp: finer than the micro grid, so it is not a price anyone published.
     result = parse_fixed("0.0000001", 1_000_000)
     assert isinstance(result, Refusal)
     assert result.reason is ReasonCode.TICK_OFF_GRID
 
-
-# --- The magnitude bound: attacker-controlled text cannot buy time or an
-# exception (anchor line 552) -------------------------------------------------
-# `_read_decimal` costs whatever the text makes it cost: `"1e999998"` is 8 bytes
-# that used to raise `decimal.Overflow` out of a function whose contract is to
-# return a `Refusal`, and `"1e400000"` used to spend seconds building a 400k-digit
-# int. Both are refusals now, and the wall clock below is the lock: a loose 2 s
-# ceiling on 12 conversions, where the old path took ~21 s for a single one, so a
-# loaded CI box cannot turn this green by being slow and cannot turn it red by
-# being merely busy.
 
 ABSURD_MAGNITUDES = ("1e999998", "-1e999998", "1e400000", "1e16")
 
@@ -154,7 +130,6 @@ def test_parse_price_micros_refuses_an_absurd_magnitude(text: str) -> None:
 
 
 def test_the_absurd_magnitudes_cost_no_noticeable_time() -> None:
-    """A refusal must also be cheap: the digits are the attacker's, the CPU is ours."""
     started = time.perf_counter()
 
     for text in ABSURD_MAGNITUDES:
@@ -175,10 +150,6 @@ def test_parse_venue_float_converts_an_integer_to_micros() -> None:
 
 
 def test_parse_venue_float_rounds_a_half_even_tie_upward_to_an_even_micro() -> None:
-    # Decimal("0.9999995") * 1e6 == 999999.5 exactly. ROUND_HALF_EVEN picks the
-    # even neighbour, 1_000_000, because 999999 is odd. The tie rule is asserted
-    # here so a switch to ROUND_HALF_UP (same answer) or ROUND_DOWN (999_999)
-    # cannot pass silently.
     assert parse_venue_float("0.9999995") == 1_000_000
     assert parse_venue_float("0.0000015") == 2
 
@@ -199,15 +170,10 @@ VENUE_ABSURD_MAGNITUDES: tuple[float | int | str | Decimal, ...] = (
     "1e100000",
     Decimal("1e100000"),
     10**16,
-    # 5000 digits is past CPython's 4300-digit str/int conversion limit, so this
-    # locks the two-step fix: the int branch must not go through `str`, and the
-    # message must not repr the value either.
     10**5000,
 )
 
 
-# Explicit ids: pytest builds a parametrize id with `str(value)`, which is itself
-# the 4300-digit limit this suite is locking. The ids must not be derived.
 VENUE_ABSURD_IDS = ["1e100000-str", "1e100000-Decimal", "1e16-int", "1e5000-int"]
 
 
@@ -215,17 +181,11 @@ VENUE_ABSURD_IDS = ["1e100000-str", "1e100000-Decimal", "1e16-int", "1e5000-int"
 def test_parse_venue_float_raises_out_of_range_on_an_absurd_magnitude(
     value: float | int | str | Decimal,
 ) -> None:
-    """The bound in `_read_decimal` applies here too, with a contract-shaped message.
-
-    Without it, `value * 1e6` hits CPython's 4300-digit int/str limit and the
-    caller sees a message about string digits rather than about the venue number.
-    """
     with pytest.raises(ValueError, match="out of range"):
         parse_venue_float(value)
 
 
 def test_the_absurd_venue_magnitudes_cost_no_noticeable_time() -> None:
-    """The digits are the venue's, the CPU is ours: the bound must fire before scaling."""
     started = time.perf_counter()
 
     for value in VENUE_ABSURD_MAGNITUDES:
@@ -237,13 +197,6 @@ def test_the_absurd_venue_magnitudes_cost_no_noticeable_time() -> None:
 
 
 def test_parse_venue_float_range_message_names_the_exponent_not_the_value() -> None:
-    """A 5001-digit value must be reported by exponent, never by repr.
-
-    `{value!r}` on `10**5000` raises the CPython 4300-digit `ValueError` itself,
-    so the range message would arrive as a complaint about string digits instead
-    of a complaint about the venue number. Both halves are asserted: the contract
-    shape, and the absence of the digit-limit text.
-    """
     started = time.perf_counter()
 
     with pytest.raises(ValueError) as raised:
@@ -259,7 +212,6 @@ def test_parse_venue_float_range_message_names_the_exponent_not_the_value() -> N
 
 
 def test_parse_venue_float_holds_the_boundary_on_both_sides() -> None:
-    """1e15 converts, 1e16 does not: the bound is a boundary, not a mood."""
     assert parse_venue_float(10**15) == 10**21
     assert parse_venue_float("1e15") == 10**21
 
@@ -269,7 +221,6 @@ def test_parse_venue_float_holds_the_boundary_on_both_sides() -> None:
 
 
 def test_parse_venue_float_keeps_the_non_finite_message_apart_from_the_range_one() -> None:
-    """Two structural faults, two messages: a caller must not confuse them."""
     with pytest.raises(ValueError, match="not finite"):
         parse_venue_float(str(float("nan")))
     with pytest.raises(ValueError, match="out of range"):
@@ -277,7 +228,6 @@ def test_parse_venue_float_keeps_the_non_finite_message_apart_from_the_range_one
 
 
 def test_parse_venue_float_accepts_the_largest_venue_magnitude() -> None:
-    """The bound sits above every real field: 1e15 micros still converts."""
     assert parse_venue_float("1e15") == 10**21
     assert parse_venue_float(0.45) == 450_000
     assert parse_venue_float(1) == 1_000_000
@@ -299,8 +249,6 @@ def test_is_on_tick_raises_on_a_non_positive_tick() -> None:
 @given(value=st.integers(0, 1_000_000))
 @hyp_settings(max_examples=50, deadline=None)
 def test_six_dp_text_built_from_integers_parses_back_to_the_same_micros(value: int) -> None:
-    # Built with divmod, never by dividing floats: the point is that the string
-    # the venue would publish is reconstructible from the integer alone.
     whole, fraction = divmod(value, 1_000_000)
     text = f"{whole}.{fraction:06d}"
     assert parse_fixed(text, 1_000_000) == value
@@ -315,3 +263,75 @@ def test_a_positive_six_dp_price_never_parses_to_zero(price: Decimal) -> None:
         return
     assert result != 0
     assert isinstance(result, int) or result.reason is ReasonCode.PRICE_BELOW_TICK
+
+
+LONG_TEXT_PARSERS = [
+    pytest.param(lambda text: parse_fixed(text, 1_000_000), id="parse_fixed"),
+    pytest.param(parse_count_micros, id="parse_count_micros"),
+    pytest.param(parse_price_micros, id="parse_price_micros"),
+]
+
+
+def test_the_numeric_length_bound_is_64_and_digits_at_bound_still_parse() -> None:
+    assert _MAX_NUMERIC_CHARS == 64
+
+    at_bound = "0" * 62 + ".0"
+    assert len(at_bound) == 64
+    assert parse_fixed(at_bound, 100) == 0
+    assert parse_price_micros("0.42") == 420_000
+    assert parse_count_micros("13.00") == 1_300
+
+
+def test_a_65_char_numeric_string_is_refused_naming_its_length_and_not_the_input() -> None:
+    text = "1234567890" * 6 + "12345"
+    assert len(text) == 65
+
+    result = parse_price_micros(text)
+
+    assert isinstance(result, Refusal)
+    assert result.reason is ReasonCode.TICK_OFF_GRID
+    assert "65" in result.detail and str(_MAX_NUMERIC_CHARS) in result.detail, result.detail
+    assert text not in result.detail
+    assert len(result.detail) < 120, result.detail
+
+
+@pytest.mark.parametrize("parse", LONG_TEXT_PARSERS)
+def test_a_million_char_digit_string_is_refused_quickly(
+    parse: Any,
+) -> None:
+    huge = "9" * 1_000_000
+
+    started = time.perf_counter()
+    result = parse(huge)
+    elapsed_s = time.perf_counter() - started
+
+    assert len(huge) == 1_000_000
+    assert isinstance(result, Refusal)
+    assert result.reason is ReasonCode.TICK_OFF_GRID
+    assert "1000000" in result.detail and str(_MAX_NUMERIC_CHARS) in result.detail
+    assert huge not in result.detail
+    assert elapsed_s < 1.0, f"a million-digit refusal took {elapsed_s:.3f} s"
+
+
+@pytest.mark.parametrize("text", ["not-a-number", "z" * 64], ids=["short", "at-bound"])
+def test_an_invalid_string_within_the_bound_keeps_the_not_a_decimal_wording(text: str) -> None:
+    assert len(text) <= _MAX_NUMERIC_CHARS
+
+    result = parse_fixed(text, 100)
+
+    assert isinstance(result, Refusal)
+    assert result.reason is ReasonCode.TICK_OFF_GRID
+    assert result.detail == f"not a decimal: {text!r}"
+    assert _shown(text) == repr(text)
+
+
+def test_the_shown_value_is_bounded_past_the_numeric_length_limit() -> None:
+    long_text = "x" * 100
+
+    shown = _shown(long_text)
+
+    assert shown == f"{'x' * 16!r}... (100 chars)"
+    assert long_text not in shown
+    assert _shown("x" * 64) == repr("x" * 64)
+    assert _shown("x" * 65) == f"{'x' * 16!r}... (65 chars)"
+    assert _shown("") == "''"

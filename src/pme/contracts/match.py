@@ -1,13 +1,3 @@
-"""Matching evidence: five hard gates and no score in the gate path (anchor lines 282-307).
-
-A pair is equivalent only when every hard gate passes. `tier == AUTO` therefore
-implies every gate is `PASS`, and this module refuses to construct evidence that
-claims otherwise: `AUTO` is a conjunction, not a threshold (anchor line 152, D-05).
-
-Soft similarity is stored per rule, never as one opaque number, so a reviewer can
-see which component carried the score and a rule change can be diffed.
-"""
-
 from enum import StrEnum
 from typing import Self
 
@@ -18,16 +8,12 @@ from .quantity import StrictInt, _Frozen
 
 
 class GateOutcome(StrEnum):
-    """A gate is decided, or it is undecidable. `UNKNOWN` forces REVIEW, never AUTO."""
-
     PASS = "PASS"
     FAIL = "FAIL"
     UNKNOWN = "UNKNOWN"
 
 
 class GateId(StrEnum):
-    """H1 type, H2 predicate, H3 deadline, H4 source, H5 group (anchor lines 285-290)."""
-
     H1 = "H1"
     H2 = "H2"
     H3 = "H3"
@@ -39,16 +25,12 @@ REQUIRED_GATES = (GateId.H1, GateId.H2, GateId.H3, GateId.H4, GateId.H5)
 
 
 class GateResult(_Frozen):
-    """One gate's verdict and the fact it was judged on."""
-
     gate: GateId
     outcome: GateOutcome
     detail: str | None = None
 
 
 class MatchEvidence(_Frozen):
-    """Everything a reviewer needs to re-judge one pair, and nothing derived."""
-
     a_version: str = Field(min_length=1)
     b_version: str = Field(min_length=1)
     scorer_version: str = Field(min_length=1)

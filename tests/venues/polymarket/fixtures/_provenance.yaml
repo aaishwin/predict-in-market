@@ -7,11 +7,17 @@
 # venue change from a hand-edited fixture only if the capture says where the
 # bytes came from.
 #
-# Read this before trusting either file as an oracle. Both are real 200
-# bodies, but neither capture recorded the request URL, the timestamp, or the
-# OpenAPI version it was taken against, so those three facts are `unknown`
-# rather than guessed. A renamed field in a future probe is detectable only
-# against a pinned spec version, and there is not one here.
+# Read this before trusting any file here as an oracle. Two kinds are on
+# record. `kind: recorded` means real venue bytes: the two Gamma 200s below.
+# `kind: doc-derived` means the bytes were built from the documented 2026-12-14
+# shapes and the two captures' key sets, because the implementer had no
+# network. A doc-derived file is an assertion about the documentation, never an
+# observation of the venue, and a live probe that disagrees with one wins.
+#
+# No capture recorded the request URL, the timestamp, or the OpenAPI version it
+# was taken against, so those three facts are `unknown` rather than guessed. A
+# renamed field in a future probe is detectable only against a pinned spec
+# version, and there is not one here.
 
 schema_version: 1
 captured_by: >-
@@ -24,6 +30,7 @@ capture_metadata_recorded: false
 files:
 
   - file: gamma_markets_200.json
+    kind: recorded
     original_name: gamma1.json
     renamed_in: >-
       planning-stage commit, git mv gamma1.json ->
@@ -69,6 +76,7 @@ files:
     openapi_version: unknown
 
   - file: gamma_events_200.json
+    kind: recorded
     original_name: event1.json
     renamed_in: >-
       planning-stage commit, git mv event1.json ->
@@ -110,6 +118,269 @@ files:
       markets_0_feesEnabled: false
     captured_at: unknown
     openapi_version: unknown
+
+
+  # -------------------------------------------------------------------------
+  # Phase 7 payload fixtures below: built by task 5, documented by task 7.
+  # Every one is `kind: doc-derived`. No network was available to the
+  # implementer, so nothing here was sent to the venue; each entry names the
+  # route the file was built for and the rule the file is load-bearing for. A
+  # fixture nobody can name a rule for is a fixture that drifts unnoticed.
+  # -------------------------------------------------------------------------
+
+  - file: gamma_market_single_200.json
+    kind: doc-derived
+    endpoint: https://gamma-api.polymarket.com/markets/{id}
+    request: unknown
+    # Built for `GET /markets/{id}` with id=239826: no query, no body. The
+    # request was never sent, so only the route is doc-asserted.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      one market object at the top level, not the one-element array that
+      gamma_markets_200.json carries, and the same id=239826 market that
+      gamma_events_200.json nests
+    load_bearing: >-
+      the object-versus-array branch between /markets/{id} and /markets, and
+      the only fixture with `version: "v2"` and a populated `positionIds`
+      ARRAY beside a `clobTokenIds` string: the pair the amended rule decodes
+      per field, not per market
+
+  - file: gamma_markets_keyset_200.json
+    kind: doc-derived
+    endpoint: https://gamma-api.polymarket.com/markets/keyset
+    request: unknown
+    # Built for the first page of `GET /markets/keyset?limit=100`, so no
+    # `cursor` pair. 100 is the documented cap.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      envelope of two markets plus a `next_cursor` whose base64 decodes to
+      {"limit":100,"offset":100,"next":true}: a mid-walk page, not the end
+    load_bearing: >-
+      markets[0] is `version: "v1"` with `positionIds` populated, so a v1
+      payload must ignore that array and keep the `clobTokenIds` pair;
+      markets[1] is closed with `acceptingOrders: false`, so the closed term of
+      the trade gate has a case that is not also missing its key
+
+  - file: gamma_markets_keyset_terminal_200.json
+    kind: doc-derived
+    endpoint: https://gamma-api.polymarket.com/markets/keyset
+    request: unknown
+    # The last page of the same walk: the cursor above, limit=100.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      a `markets` array of one object and NO `next_cursor` key at all: absent,
+      not empty, not null, and the page still yields an id
+    load_bearing: >-
+      the terminal rule. A walk that stops on an empty page never stops here,
+      and a walk that reads a null cursor only ends if an absent key is also
+      the end. This file is what decides that, which is why it is not empty
+
+  - file: clob_book_200.json
+    kind: doc-derived
+    endpoint: https://clob.polymarket.com/book
+    request: unknown
+    # Built for `GET /book?token_id=<the YES token of id 239826>`: one token id
+    # in the query, no body.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      `hash` and `timestamp` both present, the timestamp a STRING of epoch
+      milliseconds ("1765791600000") and not a number; bids ascend
+      (0.47, 0.48, 0.49) and asks descend (0.53, 0.52, 0.51), so the best price
+      is the LAST element on each side; every price and size is a decimal
+      string
+    load_bearing: >-
+      the keyframe oracle and the age basis at once. `hash` is what a WS frame
+      is matched against (D-04, D-07) and `timestamp` is the only exchange
+      clock Polymarket gives, so a book missing either cannot test
+      AGE_UNVERIFIABLE. It also pins the worst-first ordering the parser must
+      not re-sort
+
+  - file: clob_book_empty_side_200.json
+    kind: doc-derived
+    endpoint: https://clob.polymarket.com/book
+    request: unknown
+    # Same route, the NO token of id 239826.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      `asks` is absent entirely rather than an empty list, `bids` holds one
+      level, and there is no `last_trade_price`
+    load_bearing: >-
+      the one-sided book. A reader that indexes asks[...] raises on the venue
+      body, and a reader that separates "absent" from "empty" gives two
+      answers for one market
+
+  - file: clob_books_200.json
+    kind: doc-derived
+    endpoint: https://clob.polymarket.com/books
+    request: unknown
+    # POST only: the documented body is an array of {"token_id": ...} objects
+    # and the cap is 500 ids. GET on this route is the 400 fixture below.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      a top-level ARRAY of book objects, two levels from two markets, with
+      tick_size disagreeing between them (0.01 and 0.001)
+    load_bearing: >-
+      array decoding for a POST body. The client decodes object envelopes only,
+      so this file is where the books reader has to go through the raw bytes
+
+  - file: data_tokens_200.json
+    kind: doc-derived
+    endpoint: https://data-api.polymarket.com/v2/tokens
+    request: unknown
+    # Built for `GET /v2/tokens?condition=<both conditions below>`: one
+    # selector, no body. The route publishes no id cap.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      an array of four rows over two conditions, half `version: "v1"` and half
+      `version: "v2"`, each with token_id, condition_id and outcome_index
+    load_bearing: >-
+      the identifier chain across versions: the two v2 rows carry exactly the
+      ids gamma_market_single_200.json also carries under `positionIds`, which
+      is why "positionIds are token ids" is a v2-only statement
+
+  - file: data_resolutions_200.json
+    kind: doc-derived
+    endpoint: https://data-api.polymarket.com/v2/resolutions
+    request: unknown
+    # Built for `GET /v2/resolutions?condition=<conditionId of id 239826>`.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      status "resolved", payouts [1000000, 0], proposed_price the JSON NUMBER
+      69, final_price 1
+    load_bearing: >-
+      two rules at once. 69 is the UNSET sentinel and must become None before
+      any micros conversion, and payouts are already per-share micro-USDC
+      (1000000 is 1 USDC per share), so nothing divides them
+
+  - file: data_resolutions_split_200.json
+    kind: doc-derived
+    endpoint: https://data-api.polymarket.com/v2/resolutions
+    request: unknown
+    # Built for `GET /v2/resolutions?condition=<conditionId of id 559651>`.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      payouts [500000, 500000], final_price 0.5, and proposed_price the STRING
+      "69.0" rather than the number
+    load_bearing: >-
+      SETTLEMENT_DIVERGENCE's reachable case, a symmetric payout set. The
+      sentinel arrives in both scalar shapes here and as a number above, so a
+      check written against one shape passes half the fixtures
+
+  - file: data_prices_history_200.json
+    kind: doc-derived
+    endpoint: https://data-api.polymarket.com/v2/prices-history
+    request: unknown
+    # Built for `GET /v2/prices-history?token_id=<YES token>&interval=max`.
+    # This route serves history, not CLOB /prices-history, retired 2026-12-11.
+    http_status: 200
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      envelope of four points; the first three carry resolution_seconds 86400
+      and the last, at "now", carries 0. `p` is a JSON number, not the decimal
+      string the CLOB book uses
+    load_bearing: >-
+      the terminal-point drop: only the trailing point whose
+      resolution_seconds is 0 is dropped, the other three are kept. The rule
+      rests on one live walk and is unproven for resolved markets; the flip
+      check is a resolved token's interval=max series whose last two points
+      disagree
+
+  # -------------------------------------------------------------------------
+  # Error fixtures below. Each is a response envelope in this repository's
+  # wrapper shape {http_status, headers, body}, not the venue's own byte body:
+  # no 4xx/425/429 body was ever captured, so the envelope is the documented
+  # status and header set around a body that paraphrases the documented error.
+  # -------------------------------------------------------------------------
+
+  - file: gamma_offset_422.json
+    kind: doc-derived
+    endpoint: https://gamma-api.polymarket.com/markets
+    request: unknown
+    # The body's own `loc` is ["query", "offset"] and its message states the
+    # cap, so the request that produced it carried an offset above 2000. That
+    # is the one request fact the body proves; nothing else was recorded.
+    http_status: 422
+    captured_at: unknown
+    openapi_version: unknown
+    load_bearing: >-
+      the amended paging rule: over-cap offset is a 422. The adapter refuses it
+      locally, and the client sends exactly one attempt
+
+  - file: clob_batch_get_400.json
+    kind: doc-derived
+    endpoint: https://clob.polymarket.com/books
+    request: unknown
+    # The request this fixture exists to forbid: GET on /books. The body states
+    # the rule back, that the ids must travel in the POST body.
+    http_status: 400
+    captured_at: unknown
+    openapi_version: unknown
+    load_bearing: >-
+      GET /books is a single attempt that is never retried, because the bytes
+      do not start being accepted
+
+  - file: clob_prices_history_410.json
+    kind: doc-derived
+    endpoint: https://clob.polymarket.com/prices-history
+    request: unknown
+    http_status: 410
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      the body names the replacement, data-api.polymarket.com/v2/prices-history
+    load_bearing: >-
+      the retired route: 410 means gone, not throttled, so it is one attempt
+      with no retry rather than a wait
+
+  - file: polymarket_425_retry_after.json
+    kind: doc-derived
+    endpoint: unknown
+    # 425 comes from the venue's edge, not from one route, and the research
+    # pass did not record which surface answered.
+    request: unknown
+    http_status: 425
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      `retry-after: "2"` present in the headers, content-type text/html
+    load_bearing: >-
+      the wait-for-the-header path: a 425 carrying Retry-After must wait at
+      least the stated value, so the client's own schedule is not consulted
+
+  - file: polymarket_429_no_retry_after.json
+    kind: doc-derived
+    endpoint: unknown
+    request: unknown
+    http_status: 429
+    captured_at: unknown
+    openapi_version: unknown
+    note: >-
+      NO `retry-after` header at all. That absence is the researched fact, and
+      it was never provoked: the plan's Remaining item 1 still owes a real
+      burst capture
+    load_bearing: >-
+      the jitter path: with no header the wait comes from RetryPolicy.schedule,
+      so a client that requires the header either raises or waits its own
+      default
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +501,150 @@ observations:
 
 
 # ---------------------------------------------------------------------------
+# Where the 2026-12-14 contract differs from the plan's 2026-12-02 "Verified
+# venue API facts". Source: the master plan's appended section
+# `### Polymarket facts amended 2026-12-14 (P7)`, researched against
+# docs.polymarket.com and live probes. No plan line numbers are cited: that
+# section was appended at EOF, and the citation scheme is already drifting
+# (master plan Remaining item 6).
+#
+# These are NOT observations. An observation in `observations:` was checked
+# against bytes on disk; a divergence is a documented change, and its fixture
+# list is what would catch a regression. An empty list means the change cannot
+# be seen in a response body at all, which is worth knowing.
+#
+# `status: amended` means the 2026-12-14 fact replaces the old claim.
+# `status: carried` means the amendment left the rule alone and it is listed
+# only so a reader can see where the rule now rests.
+# ---------------------------------------------------------------------------
+divergences:
+
+  - id: DIV-1
+    status: amended
+    old_claim: >-
+      Gamma offset is capped at 2000 and an over-cap request stops silently
+    amended_fact: >-
+      offset > 2000 returns 422; /markets/keyset is the paging route and ends
+      when next_cursor is absent
+    consequence: >-
+      list_markets refuses offset > 2000 before a socket opens; the keyset walk
+      ends on an absent next_cursor, never on an empty page; a 422 is one
+      attempt, never retried
+    fixtures: [gamma_offset_422.json, gamma_markets_keyset_terminal_200.json]
+    severity: high
+
+  - id: DIV-2
+    status: amended
+    old_claim: active and archived are sent and silently ignored by Gamma
+    amended_fact: >-
+      both are gone from the Gamma spec; closed is the only state filter that
+      works, and its default returns open markets only
+    consequence: >-
+      the adapter never sends active or archived; state filtering is an
+      explicit closed value plus client-side checks on the object
+    fixtures: []
+    # Nothing in a response body can show a parameter the client stops sending.
+    # A recorded request is the only oracle for this one, and no request log
+    # was kept.
+    severity: medium
+
+  - id: DIV-3
+    status: amended
+    old_claim: clobTokenIds and positionIds are both JSON strings
+    amended_fact: >-
+      positionIds is a JSON ARRAY, valid only when version == "v2";
+      clobTokenIds stays a JSON string
+    consequence: >-
+      decoding is per field, not per market: token ids come from
+      contracts.parse_token_ids(payload, version=payload["version"]), so a v1
+      payload with positionIds populated still yields the clobTokenIds pair
+    fixtures: [gamma_market_single_200.json, gamma_markets_keyset_200.json]
+    severity: high
+
+  - id: DIV-4
+    status: amended
+    old_claim: CLOB /prices-history serves price history
+    amended_fact: >-
+      CLOB /prices-history was retired on 2026-12-11 and returns 410; history
+      lives at GET data-api.polymarket.com/v2/prices-history
+    consequence: >-
+      the CLOB history task is retired and replaced by the Data route, which is
+      the only source; 410 is a single attempt, never retried
+    fixtures: [clob_prices_history_410.json, data_prices_history_200.json]
+    severity: high
+
+  - id: DIV-5
+    status: amended
+    old_claim: payouts are divided from micro-USDC
+    amended_fact: >-
+      Resolution.payouts_micro_usdc is already per-share micro-USDC, where
+      1_000_000 is 1 USDC per share; no division happens anywhere
+    consequence: >-
+      payouts pass through as integers, and records.py already rejects a payout
+      above 1_000_000, so a rescaled value fails loudly instead of producing a
+      100x edge
+    fixtures: [data_resolutions_200.json, data_resolutions_split_200.json]
+    severity: high
+
+  - id: DIV-6
+    status: amended
+    old_claim: >-
+      not stated: the batch/read section named the routes, not the side
+      semantics
+    amended_fact: >-
+      GET /price?side=BUY returns the best BID, not the mid and not the ask
+    consequence: >-
+      get_price maps BUY to the bid and SELL to the ask through a checked
+      allowlist, so a typo costs no socket and no budget
+    fixtures: []
+    # get_price has no capture in this repository at all, so this rests on the
+    # documented side semantics alone.
+    severity: medium
+
+  - id: DIV-7
+    status: amended
+    old_claim: >-
+      books are read with GET and the id cap is not stated for the batch route
+    amended_fact: >-
+      batch book reads are POST-body only, a GET returns 400 or 405 and is
+      never retried, and the body carries at most 500 ids
+    consequence: >-
+      max_ids + 1 is refused before a socket opens, and the caller chunks its
+      own request
+    fixtures: [clob_books_200.json, clob_batch_get_400.json]
+    severity: high
+
+  - id: DIV-8
+    status: carried
+    old_claim: >-
+      proposed_price 69 is the UNSET sentinel and is not a price
+    amended_fact: >-
+      unchanged on 2026-12-14: the sentinel rule stands, in every scalar shape
+      the venue sends it ("69", "69.0", 69)
+    consequence: >-
+      the sentinel is checked before any micros conversion, so 69 never reaches
+      a ladder
+    fixtures: [data_resolutions_200.json, data_resolutions_split_200.json]
+    severity: high
+
+  - id: DIV-9
+    status: amended
+    old_claim: >-
+      the CLOB history series ends with a terminal "now" point the adapter
+      must drop
+    amended_fact: >-
+      the Data series ends with a point whose resolution_seconds == 0, and only
+      that trailing point is dropped
+    consequence: >-
+      the drop happens in the parsed view only; VenueResponse.raw reaches
+      bronze first, so the dropped point stays recoverable. Unproven for
+      resolved markets: the flip check is a resolved token's interval=max
+      series whose last two points disagree
+    fixtures: [data_prices_history_200.json]
+    severity: medium
+
+
+# ---------------------------------------------------------------------------
 # Fixture payloads that phase done-whens require but that do not exist yet.
 # Every entry names the phase and the line whose acceptance cannot be met.
 # ---------------------------------------------------------------------------
@@ -270,27 +685,13 @@ missing:
       carries NO Retry-After, so the retry path must be proven without it. A
       401 from clock skew is the second.
 
-  - what: Polymarket CLOB /book, 200
-    required_by: >-
-      Phase 7 done-when, line 622: "a book ... parses offline from fixtures"
-    note: >-
-      Must include tick_size, min_order_size, neg_risk, hash and timestamp: the
-      hash is the keyframe oracle (D-04, D-07) and the timestamp is the only
-      age basis Polymarket gives, so a fixture without them cannot test
-      AGE_UNVERIFIABLE either way.
-
-  - what: Polymarket CLOB /prices-history, 200
-    required_by: Phase 7 done-when, line 622, "a price history"
-    note: >-
-      Include the terminal "now" point the adapter must drop (facts block line
-      91), or the drop rule is untested.
-
-  - what: Polymarket Data /v2/resolutions, 200
-    required_by: Phase 7 done-when, line 622, "a resolution"
-    note: >-
-      Must carry proposed_price 69 (the UNSET sentinel) and micro-USDC payouts,
-      plus one 50-50 split. This is the only fixture that can prove the
-      SETTLEMENT_DIVERGENCE gate (plan line 311) is reachable.
+  # The three Polymarket payloads that were listed here now exist:
+  # clob_book_200.json and clob_book_empty_side_200.json (the book),
+  # clob_books_200.json (a batch), data_prices_history_200.json (the price
+  # history, from the Data route the CLOB one was replaced by) and
+  # data_resolutions_200.json plus data_resolutions_split_200.json (the
+  # resolution and its 50-50 split). All six are documented above as
+  # doc-derived. What is left in this list is what still does not exist.
 
   - what: one Kalshi WS frame log
     required_by: Phase 12 testing, line 700, "recorded-session replay"

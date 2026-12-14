@@ -1,0 +1,15 @@
+{
+  "http_status": 422,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "detail": [
+      {
+        "loc": ["query", "offset"],
+        "msg": "offset must be less than or equal to 2000",
+        "type": "value_error"
+      }
+    ]
+  }
+}
