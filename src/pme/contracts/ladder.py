@@ -15,27 +15,23 @@ Two shape rules come straight from the anchor:
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from .enums import QtyBasis, Realization, ReasonCode, RungStatus, Unit
-from .quantity import Micros, PriceMicros, Refusal, StrictInt
+from .quantity import Micros, PriceMicros, Refusal, StrictInt, _Frozen
 
 Direction = Literal["D1", "D2"]
 
 
-class Clip(BaseModel):
+class Clip(_Frozen):
     """A clip is a quantity plus its basis. A bare number cannot cross venues."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     qty_micros: Micros = Field(gt=0)
     qty_basis: QtyBasis
 
 
-class Rung(BaseModel):
+class Rung(_Frozen):
     """One rung: a value with a unit, or a refusal with a reason."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     value: int | None = None
     unit: Unit
@@ -58,10 +54,8 @@ class Rung(BaseModel):
         return self
 
 
-class EdgeLadder(BaseModel):
+class EdgeLadder(_Frozen):
     """The row every later consumer reads. `rungs` is fixed at five by construction."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     pair_id: str = Field(min_length=1)
     direction: Direction
@@ -104,10 +98,8 @@ class EdgeLadder(BaseModel):
         return self
 
 
-class PaperFill(BaseModel):
+class PaperFill(_Frozen):
     """A simulated fill or an explicit rejection. Never a silent skip."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     run_id: str = Field(min_length=1)
     ladder_id: str = Field(min_length=1)

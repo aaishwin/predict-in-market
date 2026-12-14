@@ -33,6 +33,7 @@ MODELS_WITHOUT_FLOAT = (
     "FeeSpec",
     "MarketVersion",
     "Outcome",
+    "TickRange",
     "ClaimFields",
     "GateResult",
     "MatchEvidence",

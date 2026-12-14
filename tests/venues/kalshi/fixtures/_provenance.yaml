@@ -1,0 +1,141 @@
+# Provenance for the captured Kalshi fixtures (Phase 6, task 10).
+#
+# Each file is the exact byte body the venue returned, saved without re-
+# encoding, so a raw-frame test can compare against it byte for byte. Nothing
+# here is hand-written.
+# The market-data GETs are public and were captured unsigned. The 401 case is
+# the one request that carried credentials, and they were deliberately bogus.
+# Long values are YAML continuation lines: a trailing backslash joins them
+# without inserting a space.
+captured_at_utc: "2026-12-09T19:11:30Z"
+captured_host: "api.elections.kalshi.com"
+api_version: "trade-api/v2"
+fixtures:
+  - name: markets_limit_1.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/markets?limit=1"
+    status: 200
+    bytes: 7189
+    sha256: 12c7f3ce6589943c96c318ff3c07b9b7e26da8e1dd1d4f3f4d5698e97909a61c
+    object_count: 1
+    ts_recv: 1796843488.001
+    authenticated: false
+    note: >-
+      a multi-band market: three price_ranges with steps 0.0001, 0.0010 and
+      0.0001, so tick_micros disagrees with tick_at mid-band
+  - name: market_single_band.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/markets/KXNCAAMBGAME-26\
+          DEC09WSUWEB-WEB"
+    status: 200
+    bytes: 2067
+    sha256: 00c93833d69b904847b8b03daec00d730cf843371009dd127bac5831be46dd9d
+    object_count: 1
+    ts_recv: 1796843488.297
+    authenticated: false
+    note: >-
+      one market object, not a page; one 0.01 band, so tick_ranges has a single
+      entry
+  - name: market_settled.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/markets?limit=1&status=\
+          settled"
+    status: 200
+    bytes: 3385
+    sha256: 305024a2435e10b42a452e17c35b89a6b8911902490f0a658f1edaf74df3803b
+    object_count: 1
+    ts_recv: 1796843488.633
+    authenticated: false
+    note: >-
+      a finalized market: result=no with settlement_value_dollars, the
+      resolution input
+  - name: orderbook_depth_3.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/markets/KXNCAAMBGAME-26\
+          DEC09WSUWEB-WEB/orderbook?depth=3"
+    status: 200
+    bytes: 179
+    sha256: 7c8c8f9b376bd0ca8ee652e60d493b6aec3c199a4f62104bab4d96b54c49b1d9
+    object_count: 1
+    ts_recv: 1796843488.789
+    authenticated: false
+    note: >-
+      yes_dollars and no_dollars both ascending, so the best bid is the last
+      element; three levels per side
+  - name: orderbooks_batch.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/markets/orderbooks?tick\
+          ers=KXNCAAMBGAME-26DEC09WSUWEB-WEB&tickers=KXCBDSWISS-27MAR18-H25&dep\
+          th=2"
+    status: 200
+    bytes: 2803
+    sha256: c8933fac27bde5135aea037cae3abbd31121749cf25d115e0c2a0decf8ac26a5
+    object_count: 2
+    ts_recv: 1796843488.925
+    authenticated: false
+    note: >-
+      the batch endpoint answers in request order, each entry keyed by ticker
+  - name: events_page.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/events?limit=3&status=o\
+          pen&with_nested_markets=false"
+    status: 200
+    bytes: 3170
+    sha256: 75f7a6a0c557c2be13c7c68eb22d6e1bf7e5af025f2ab47b0f44bce2ccddff6e
+    object_count: 3
+    ts_recv: 1796843489.065
+    authenticated: false
+    note: >-
+      the first page holds a mutually_exclusive MECNET event beside two others
+  - name: event_mecnet.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/events/KXNEXTNATOSECGEN\
+          -99"
+    status: 200
+    bytes: 15575
+    sha256: 987474aa66dac68fdd3baa64318451ca9d1fae521a5b7e045b0c5f2f7cf1a8c2
+    object_count: 1
+    ts_recv: 1796843489.206
+    authenticated: false
+    note: >-
+      mutually_exclusive true, collateral_return_type MECNET, response keyed by
+      event
+  - name: trades_page.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/markets/trades?limit=5"
+    status: 200
+    bytes: 1573
+    sha256: b0b9ff10dd12e65c1c82bd4887a767e4cd47527e4661a111237a849518790c6d
+    object_count: 5
+    ts_recv: 1796843489.382
+    authenticated: false
+    note: >-
+      five prints with 2 dp count_fp and yes/no _dollars on both sides
+  - name: candlesticks_window.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/series/KXNCAAMBGAME/mar\
+          kets/KXNCAAMBGAME-26DEC09WSUWEB-WEB/candlesticks?period_interval=60&s\
+          tart_ts=1796757087&end_ts=1796843487"
+    status: 200
+    bytes: 10048
+    sha256: 0714a95998b369527b718b875c87a818e0b4301534fa458454b826cfa14030fd
+    object_count: 24
+    ts_recv: 1796843489.635
+    authenticated: false
+    note: >-
+      24 one-minute candles; yes_bid, yes_ask and price are OHLC dicts of
+      _dollars
+  - name: error_401_bogus_key.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/portfolio/balance"
+    status: 401
+    bytes: 114
+    sha256: 27034940c2aa38ec030f9d0c637efc4a813715dbe574ec4891053402aa44ac2d
+    object_count: 1
+    ts_recv: 1796843489.88
+    authenticated: true
+    note: >-
+      401 from an authenticated route with a bogus KALSHI-ACCESS-KEY: error.code
+      is authentication_error, not header_timestamp_expired, which needs a real
+      key
+  - name: endpoint_costs.json
+    url: "https://api.elections.kalshi.com/trade-api/v2/account/endpoint_costs"
+    status: 200
+    bytes: 1716
+    sha256: 32e607fcda80419dc024f2e4bf6f715b4c9cf7e939e6e7484748368f157c75ce
+    object_count: 20
+    ts_recv: 1796843490.035
+    authenticated: false
+    note: >-
+      default_cost 10 and 20 non-default paths, none a market-data GET: the
+      evidence for limits.py cost_tokens=10

@@ -12,44 +12,70 @@ Exclusion is structural, not a filter: `ClaimFields` has no field for `status`,
 `active`, `closed`, `last_price`, `volume`, `liquidity`, `open_interest`, best
 bid/ask or venue `updated_at` (anchor line 782). A routine close therefore
 cannot fire an amendment, which is what keeps the amendment signal meaningful.
+
+The tick is piecewise on Kalshi: `price_ranges` carries bands with different
+steps, keyed on *price* rather than on market. Resolving one scalar from the
+best bid would then validate a 0.905 ask against the tick chosen for a 0.04 bid,
+which is a plausible wrong number, so version carries the bands (P6-D3).
 """
 
 import hashlib
 import json
 from collections import Counter
 from collections.abc import Mapping
+from itertools import pairwise
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
-from .enums import Comparator, GroupRole, MarketStatus
-from .quantity import StrictInt
+from .enums import Comparator, GroupRole, MarketStatus, ReasonCode
+from .quantity import PriceMicros, Refusal, StrictInt, _Frozen
 
 # v2 adds the outcome labels to the hash. v1 hashed only the outcome indices, so a
 # venue that relabelled YES/NO hashed identically and a swap never created a new
 # version. The prefix keeps an old digest visibly a different version.
 CLAIM_HASH_VERSION = "v2"
 TimeBasis = Literal["instant", "close_of_period"]
+# $1.00 in micros, the top of the price domain and the one inclusive band edge.
+_FULL_PRICE_MICROS = 1_000_000
 
 
-class Outcome(BaseModel):
+class Outcome(_Frozen):
     """One side of a market. Index 0 is YES by convention (anchor line 78)."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     index: StrictInt = Field(ge=0)
     label: str = Field(min_length=1)
     token_id: str | None = None
 
 
-class MarketVersion(BaseModel):
+class TickRange(_Frozen):
+    """One band of a piecewise tick: every price in `[start_micros, end_micros)`
+    moves in `step_micros` (P6-D3).
+
+    A band of zero width names no price, so it is a parse bug and not a venue
+    state.
+    """
+
+    start_micros: PriceMicros
+    end_micros: PriceMicros
+    step_micros: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _band_covers_a_price(self) -> Self:
+        if self.start_micros >= self.end_micros:
+            raise ValueError(
+                f"tick band [{self.start_micros}, {self.end_micros}) is empty: "
+                "start_micros must be below end_micros"
+            )
+        return self
+
+
+class MarketVersion(_Frozen):
     """The observed state of a market at one version.
 
     Deliberately carries the facts that are *not* part of the claim (status,
     rules text, series) so phase 17 can store them without re-deriving them.
     """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     venue: str = Field(min_length=1)
     venue_market_id: str = Field(min_length=1)
@@ -60,6 +86,13 @@ class MarketVersion(BaseModel):
     deadline_ms: int | None = None
     time_basis: TimeBasis
     tick_micros: int = Field(gt=0)
+    # Empty means one scalar tick, which is what every non-Kalshi market has, so
+    # `tick_micros` stays the answer and nothing existing moves (P6-D3).
+    tick_ranges: tuple[TickRange, ...] = ()
+    # The venue's own status string beside the mapped `market_status`, so
+    # `disputed` and `amended` survive to the phases that raise their codes
+    # (P6-D5). Not in the claim, so it cannot rehash a version (P6-D4).
+    venue_status_raw: str | None = None
     # Anchor line 315: a proxied source never reaches AUTO.
     settlement_authority: str | None = None
     settlement_authority_proxied: bool = False
@@ -81,11 +114,62 @@ class MarketVersion(BaseModel):
             raise ValueError(f"outcome index appears more than once: {duplicated}")
         return self
 
+    @model_validator(mode="after")
+    def _tick_ranges_are_ordered_and_agree_with_the_scalar(self) -> Self:
+        """Bands ascending and non-overlapping on `[start, end)`, and the scalar is
+        their minimum step.
 
-class ClaimFields(BaseModel):
+        A scalar above `min(step)` would let `tick_micros` be coarser than a band
+        the engine is about to price in, so the two are refused rather than
+        reconciled.
+        """
+        for previous, band in pairwise(self.tick_ranges):
+            if band.start_micros < previous.start_micros:
+                raise ValueError(
+                    f"tick_ranges must be ascending: band [{band.start_micros}, "
+                    f"{band.end_micros}) follows [{previous.start_micros}, {previous.end_micros})"
+                )
+            if band.start_micros < previous.end_micros:
+                raise ValueError(
+                    f"tick_ranges overlap: band [{band.start_micros}, {band.end_micros}) "
+                    f"starts below the previous band's end at {previous.end_micros}"
+                )
+        if self.tick_ranges:
+            smallest = min(band.step_micros for band in self.tick_ranges)
+            if self.tick_micros != smallest:
+                raise ValueError(
+                    f"tick_micros {self.tick_micros} is not the smallest band step "
+                    f"{smallest} of tick_ranges"
+                )
+        return self
+
+    def tick_at(self, price_micros: int) -> int | Refusal:
+        """The step in force at `price_micros`, or a `Refusal` when no band holds it.
+
+        With no bands this returns `tick_micros`, which is the whole reason the
+        bands are additive. A price in no band is refused as `TICK_UNKNOWN`
+        rather than falling back to the scalar: the scalar is the conservative
+        step, not evidence about a price the venue excluded (P6-D3).
+        """
+        if not self.tick_ranges:
+            return self.tick_micros
+        for band in self.tick_ranges:
+            if band.start_micros <= price_micros < band.end_micros:
+                return band.step_micros
+        # Half-open bands, except the top of the domain: 1.000000 is a legal price
+        # and the band that reaches it owns it (Remaining item 7, unverified).
+        top = self.tick_ranges[-1]
+        if price_micros == _FULL_PRICE_MICROS and top.end_micros == _FULL_PRICE_MICROS:
+            return top.step_micros
+        bands = ", ".join(f"[{band.start_micros}, {band.end_micros})" for band in self.tick_ranges)
+        return Refusal(
+            reason=ReasonCode.TICK_UNKNOWN,
+            detail=f"price {price_micros} is in no tick band: tick_ranges are {bands}",
+        )
+
+
+class ClaimFields(_Frozen):
     """The hash subset and nothing else. No excluded name has a field here."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     subject: str = Field(min_length=1)
     comparator: Comparator

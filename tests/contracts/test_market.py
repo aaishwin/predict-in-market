@@ -28,6 +28,9 @@ from pme.contracts import (
     MarketStatus,
     MarketVersion,
     Outcome,
+    ReasonCode,
+    Refusal,
+    TickRange,
     claim_hash,
     parse_token_ids,
 )
@@ -358,3 +361,130 @@ def test_v2_fixture_was_derived_not_hand_written() -> None:
     assert provenance["kind"] == "doc-derived"
     assert provenance["anchor_line"] == 79
     assert sorted(v2_payload) == ["positionIds", "provenance"]
+
+
+# --------------------------------------------------------------------------- #
+# The piecewise tick: bands keyed on price, not on market (P6-D3)
+# --------------------------------------------------------------------------- #
+# One scalar resolved from the best bid validates a 0.905 ask against the tick
+# chosen for a 0.04 bid. These constants are the shipped Kalshi shape: 1 cent
+# below 0.50, a tenth of a cent above it.
+
+COARSE = TickRange(start_micros=0, end_micros=500_000, step_micros=10_000)
+FINE = TickRange(start_micros=500_000, end_micros=1_000_000, step_micros=1_000)
+
+
+def _banded(*ranges: TickRange, **overrides: Any) -> MarketVersion:
+    """A full re-construction, so the tick validator actually runs."""
+    fields: dict[str, Any] = base_version().model_dump()
+    fields["tick_ranges"] = ranges
+    # The conservative scalar: the finest step any band carries.
+    fields["tick_micros"] = min(band.step_micros for band in ranges) if ranges else 10_000
+    fields.update(overrides)
+    return MarketVersion(**fields)
+
+
+def two_band_version() -> MarketVersion:
+    return _banded(COARSE, FINE)
+
+
+def test_tick_at_disagrees_with_the_scalar_for_the_same_version() -> None:
+    """The case the bands exist for: the scalar is right for one price and wrong for another."""
+    version = two_band_version()
+
+    assert version.tick_micros == 1_000, "the scalar is the finest step, never the coarse one"
+    assert version.tick_at(40_000) == 10_000
+    assert version.tick_at(905_000) == 1_000
+    # A scalar-only answer would have validated a 0.04 price on a 0.0001 grid.
+    assert version.tick_at(40_000) != version.tick_micros
+
+
+def test_a_shared_boundary_belongs_to_the_upper_band() -> None:
+    """Bands are half-open `[start, end)`, so 0.50 is priced on the fine grid."""
+    version = two_band_version()
+
+    assert version.tick_at(500_000) == 1_000
+    assert version.tick_at(499_999) == 10_000
+
+
+def test_the_top_of_the_price_domain_is_inside_the_topmost_band() -> None:
+    """1.000000 is a legal price and an exclusive upper bound would refuse it."""
+    version = two_band_version()
+
+    tick = version.tick_at(1_000_000)
+
+    assert not isinstance(tick, Refusal), tick
+    assert tick == 1_000
+
+
+def test_no_bands_means_the_scalar_is_the_answer() -> None:
+    """Polymarket, and every market before Kalshi, keeps one scalar tick (P6-D3)."""
+    version = _banded()
+    assert version.tick_ranges == ()
+
+    for price in (0, 40_000, 500_000, 1_000_000):
+        assert version.tick_at(price) == version.tick_micros == 10_000
+
+
+def test_a_price_in_a_gap_is_refused_rather_than_guessed() -> None:
+    """No band holds it, so the answer is a `Refusal` and never the scalar."""
+    version = _banded(
+        TickRange(start_micros=0, end_micros=300_000, step_micros=10_000),
+        TickRange(start_micros=700_000, end_micros=1_000_000, step_micros=1_000),
+    )
+
+    tick = version.tick_at(500_000)
+
+    assert isinstance(tick, Refusal), tick
+    assert tick.reason is ReasonCode.TICK_UNKNOWN
+    assert "500000" in tick.detail, tick.detail
+    assert "[0, 300000)" in tick.detail and "[700000, 1000000)" in tick.detail, tick.detail
+
+
+def test_a_scalar_the_bands_contradict_is_refused() -> None:
+    """A scalar above `min(step)` would price a fine band on a coarse grid."""
+    with pytest.raises(ValidationError) as refusal:
+        _banded(COARSE, FINE, tick_micros=10_000)
+
+    message = str(refusal.value)
+    assert "10000" in message and "1000" in message, message
+    assert "smallest band step" in message, message
+
+
+def test_overlapping_bands_are_refused() -> None:
+    """Two steps over one price is ambiguous, and silently picking one is a wrong number."""
+    with pytest.raises(ValidationError, match="tick_ranges overlap"):
+        _banded(
+            TickRange(start_micros=0, end_micros=500_000, step_micros=10_000),
+            TickRange(start_micros=400_000, end_micros=1_000_000, step_micros=1_000),
+        )
+
+
+def test_out_of_order_bands_are_refused_rather_than_sorted() -> None:
+    """Sorting would make `tick_at`'s inclusive-top rule depend on input order."""
+    with pytest.raises(ValidationError, match="tick_ranges must be ascending"):
+        _banded(FINE, COARSE)
+
+
+def test_the_raw_venue_status_round_trips_and_stays_out_of_the_claim() -> None:
+    """P6-D5 keeps the string, P6-D4 keeps it out of the hash."""
+    version = _banded(COARSE, FINE, venue_status_raw="disputed")
+    rebuilt = MarketVersion(**version.model_dump())
+
+    assert rebuilt.venue_status_raw == "disputed"
+    # Same claim, only the status string differs.
+    assert claim_hash(claim_of(rebuilt)) == claim_hash(claim_of(_banded(COARSE, FINE)))
+    # The bands are excluded for the same reason: a reshuffle that leaves
+    # `min(step)` alone is invisible, which is the debt P6-D4 accepts.
+    assert claim_hash(claim_of(rebuilt)) == claim_hash(claim_of(_banded(tick_micros=1_000)))
+
+
+def test_a_band_of_zero_width_is_refused() -> None:
+    """`[500000, 500000)` names no price, so a parser produced it, not the venue."""
+    with pytest.raises(ValidationError, match="is empty"):
+        TickRange(start_micros=500_000, end_micros=500_000, step_micros=10_000)
+
+
+def test_a_zero_step_is_refused() -> None:
+    with pytest.raises(ValidationError, match="step_micros"):
+        TickRange(start_micros=0, end_micros=500_000, step_micros=0)

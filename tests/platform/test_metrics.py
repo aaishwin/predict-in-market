@@ -12,9 +12,11 @@ test, which is exactly the mistake that hides an unregistered registry.
 import functools
 import inspect
 import os
+import re
 import subprocess
 import sys
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -39,6 +41,18 @@ ANCHOR_METRICS = (
     "http_request_duration_ms",
     "replay_hash_total",
 )
+
+# Phase 5 task 19: process-wide gauges, no labels (D-11, D-12).
+BRONZE_GAUGES = (
+    "bronze_buffer_depth",
+    "bronze_spill_bytes",
+)
+
+ALERTS_PATH = Path(__file__).resolve().parents[2] / "deploy" / "alerts.yml"
+
+# A `bronze_*` token in the rule text is a metric name; `bronze-spill` is a volume
+# name and the hyphen is what keeps it out.
+BRONZE_METRIC_TOKEN = re.compile(r"\b(bronze_[a-z0-9_]+)\b")
 
 # The SLO and gap names a scrape of the API process is expected to carry.
 SLO_METRICS = (
@@ -107,6 +121,55 @@ def test_metrics_module_declares_every_anchor_metric(metric_name: str) -> None:
     declared = getattr(metrics_module, metric_name, None)
 
     assert isinstance(declared, Counter | Gauge | Histogram), f"{metric_name} undeclared"
+
+
+def _registered_sample_names() -> set[str]:
+    """Every sample name the default registry exposes, as a scrape would show it."""
+    return {sample.name for metric in REGISTRY.collect() for sample in metric.samples}
+
+
+@pytest.mark.parametrize("metric_name", BRONZE_GAUGES)
+def test_bronze_writer_gauges_exist_in_the_default_registry(metric_name: str) -> None:
+    """Phase 5 task 19: the writer's gauges are registered, and carry no labels.
+
+    No label is the requirement, not an implementation detail: a `market_id` or a
+    per-file label would be one permanent series each, which is the leak the
+    `seq_gap_total` comment in `pme.platform.metrics` documents.
+    """
+    declared = getattr(metrics_module, metric_name, None)
+    assert isinstance(declared, Gauge), f"{metric_name} undeclared"
+    assert metric_name in _registered_sample_names(), f"{metric_name} not registered"
+
+    label_sets = [
+        dict(sample.labels)
+        for metric in REGISTRY.collect()
+        for sample in metric.samples
+        if sample.name == metric_name
+    ]
+    assert label_sets == [{}], f"{metric_name} carries labels: {label_sets}"
+
+
+def test_every_bronze_metric_the_rules_name_is_declared() -> None:
+    """A rule reading a name nobody emits can never fire (metrics module docstring).
+
+    Parsed with a regex rather than a YAML parser: no YAML library is a dependency
+    here and the check only needs the names, not the document structure. The one
+    invariant that matters is rule-to-registry, so a name added to `alerts.yml`
+    without a declaration fails here instead of failing silently in Prometheus.
+    """
+    if not ALERTS_PATH.exists():
+        pytest.skip(f"{ALERTS_PATH} is not in this checkout")
+
+    text = ALERTS_PATH.read_text(encoding="utf-8")
+    named = set(BRONZE_METRIC_TOKEN.findall(text))
+    assert {"bronze_buffer_depth", "bronze_spill_bytes"} <= named, sorted(named)
+
+    undeclared = sorted(
+        name
+        for name in named
+        if not isinstance(getattr(metrics_module, name, None), Counter | Gauge | Histogram)
+    )
+    assert not undeclared, f"alerts.yml reads undeclared metric(s): {undeclared}"
 
 
 def _route_labels() -> list[str]:

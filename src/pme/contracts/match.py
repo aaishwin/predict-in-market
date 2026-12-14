@@ -11,10 +11,10 @@ see which component carried the score and a rule change can be diffed.
 from enum import StrEnum
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from .enums import Tier
-from .quantity import StrictInt
+from .quantity import StrictInt, _Frozen
 
 
 class GateOutcome(StrEnum):
@@ -38,20 +38,16 @@ class GateId(StrEnum):
 REQUIRED_GATES = (GateId.H1, GateId.H2, GateId.H3, GateId.H4, GateId.H5)
 
 
-class GateResult(BaseModel):
+class GateResult(_Frozen):
     """One gate's verdict and the fact it was judged on."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     gate: GateId
     outcome: GateOutcome
     detail: str | None = None
 
 
-class MatchEvidence(BaseModel):
+class MatchEvidence(_Frozen):
     """Everything a reviewer needs to re-judge one pair, and nothing derived."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     a_version: str = Field(min_length=1)
     b_version: str = Field(min_length=1)

@@ -34,24 +34,31 @@ class BasketBasisMismatch(ValueError):
     """
 
 
-class Quantified(BaseModel):
-    """A number with its unit and its basis. Never a bare scalar (anchor line 977)."""
+class _Frozen(BaseModel):
+    """Every contract type derives from this.
+
+    `frozen` makes an instance immutable, so a value that crossed a trust boundary cannot be
+    retyped in place; `extra="forbid"` stops a field nobody modelled from travelling through
+    silently.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Quantified(_Frozen):
+    """A number with its unit and its basis. Never a bare scalar (anchor line 977)."""
 
     value: StrictInt
     unit: Unit
     qty_basis: QtyBasis
 
 
-class Refusal(BaseModel):
+class Refusal(_Frozen):
     """An observed state the engine will not price, with the code that says why.
 
     Returned, never raised: a validator that raises inside a delta handler kills
     capture (anchor line 552).
     """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     reason: ReasonCode
     detail: str

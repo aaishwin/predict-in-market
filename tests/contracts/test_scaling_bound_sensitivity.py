@@ -14,7 +14,10 @@ import time
 from collections import Counter
 from typing import Any
 
-from tests.contracts.test_market_duplicate_index_scale import MAX_SCALING_RATIO
+# Imported by module name, not as `tests.contracts....`: there is no `tests/__init__.py`, and
+# pytest's default prepend import mode puts this directory on `sys.path`. The package-qualified
+# form raised ModuleNotFoundError at collection, which aborted the whole suite.
+from test_market_duplicate_index_scale import MAX_SCALING_RATIO
 
 SMALL = 500
 LARGE = 2_000

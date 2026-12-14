@@ -228,6 +228,8 @@ __marimo__/
 # Engine local data buffer and captured frames
 data/
 *.parquet
+# Bronze writer spill: segments waiting on an upload or an insert, machine local.
+spill/
 
 
 docs/

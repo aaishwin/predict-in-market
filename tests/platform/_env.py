@@ -22,9 +22,19 @@ _VALID: dict[str, str] = {
     "S3_ENDPOINT_URL": "http://127.0.0.1:8333",
     "S3_BUCKET": "pme-bronze",
     "S3_PREFIX": "bronze",
+    "S3_ACCESS_KEY_ID": "pme",
+    "S3_SECRET_ACCESS_KEY": "test-secret-access-key",
+    "S3_REGION": "us-east-1",
     "KALSHI_KEY_ID": "test-key-id",
     "KALSHI_PRIVATE_KEY_PATH": "secrets/kalshi.pem",
-    "KALSHI_TIER_RPS": "10",
+    # The tier and its three lane shares, in tokens per second (P6-D6, P6-D7). The shares
+    # sum to the tier here as they must everywhere: an over-budget set fails every
+    # import, so a fixture that broke the sum would look like a broken suite.
+    "KALSHI_TIER_TOKENS_PER_S": "200",
+    "KALSHI_TIER_TOKENS_PER_S_CAPTURE": "120",
+    "KALSHI_TIER_TOKENS_PER_S_REST": "40",
+    "KALSHI_TIER_TOKENS_PER_S_BACKFILL": "40",
+    "KALSHI_API_URL": "https://api.elections.kalshi.com/trade-api/v2",
     "PM_GAMMA_URL": "https://gamma-api.polymarket.com",
     "PM_CLOB_URL": "https://clob.polymarket.com",
     "PM_DATA_URL": "https://data-api.polymarket.com",
@@ -42,6 +52,13 @@ _VALID: dict[str, str] = {
     "API_STATIC_TOKEN": "test-static-token",
     "LOG_LEVEL": "INFO",
     "SPILL_BUFFER_BYTES": "524288",
+    # Small on purpose, in the same spirit as SPILL_BUFFER_BYTES above: a test crosses a
+    # rotation boundary in a few frames instead of 256 MiB, and the values are valid so a
+    # missing key cannot be mistaken for a broken one.
+    "BRONZE_ROTATE_BYTES": "4096",
+    "BRONZE_ROTATE_SECONDS": "1.0",
+    "BRONZE_BUFFER_BYTES": "1048576",
+    "BRONZE_SPILL_DIR": "spill/bronze",
 }
 
 

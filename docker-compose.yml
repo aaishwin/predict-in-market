@@ -108,6 +108,13 @@ services:
       # dev values live beside the service they describe.
       S3_ENDPOINT_URL: http://seaweedfs:8333
       S3_BUCKET: pme-bronze
+      # Dev-only values: they are the identity in
+      # deploy/seaweedfs/s3.json and a secret written into a committed compose
+      # file is a dev value, never a deployed one. Production injects
+      # S3_SECRET_ACCESS_KEY from the environment instead.
+      S3_ACCESS_KEY_ID: pme
+      S3_SECRET_ACCESS_KEY: pme-dev-secret
+      S3_REGION: us-east-1
     ports:
       - "127.0.0.1:8333:8333"
       - "127.0.0.1:9333:9333"
@@ -158,3 +165,14 @@ volumes:
   redisdata:
   seaweeddata:
   prometheusdata:
+  # Bronze spill, on its own volume so a spill that fills its disk cannot stop
+  # the database or the upload target (anchor "Security and operations"; plan
+  # D-12). Not attached to Postgres, Redis or SeaweedFS, and attached to
+  # nothing at all yet: the capture service that owns it arrives in a later
+  # phase, and the engine runs on the host in the documented dev path, where
+  # BRONZE_SPILL_DIR defaults to the relative `spill/bronze` under its cwd. So
+  # this volume is inert today and the live spill is ./spill/bronze on the
+  # host. The capture service mounts it at /app/spill/bronze and sets
+  # BRONZE_SPILL_DIR to that same path, so the mount does not depend on the
+  # image's WORKDIR.
+  bronze-spill:

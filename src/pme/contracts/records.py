@@ -16,10 +16,10 @@ Three venue facts shape this module:
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from .enums import QtyBasis
-from .quantity import Micros, PriceMicros, Refusal, StrictInt
+from .quantity import Micros, PriceMicros, Refusal, StrictInt, _Frozen
 from .scalars import _MAX_ADJUSTED_EXPONENT, _read_decimal
 
 TakerSide = Literal["buy", "sell"]
@@ -29,10 +29,8 @@ UNSET_PROPOSED_PRICE = 69
 BINARY_PAYOUT_COUNT = 2
 
 
-class Trade(BaseModel):
+class Trade(_Frozen):
     """One venue print. `ts_exchange_ms` is never part of a key (anchor line 278)."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     venue: str = Field(min_length=1)
     market_id: str = Field(min_length=1)
@@ -48,10 +46,8 @@ class Trade(BaseModel):
     venue_trade_id: str = Field(min_length=1)
 
 
-class Resolution(BaseModel):
+class Resolution(_Frozen):
     """What the venue paid, per share, and which adjudicator said so."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     venue: str = Field(min_length=1)
     market_id: str = Field(min_length=1)
@@ -117,10 +113,8 @@ class Resolution(BaseModel):
         return self
 
 
-class FeeSpec(BaseModel):
+class FeeSpec(_Frozen):
     """One versioned fee rule. `exponent != 1` is stored and refused later by P20."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     venue: str = Field(min_length=1)
     spec_hash: str = Field(min_length=1)

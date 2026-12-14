@@ -8,10 +8,6 @@ from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 ws_reconnects_total = Counter("ws_reconnects_total", "Websocket reconnects", ["venue"])
 seq_gap_total = Counter(
-    # `venue` only. Anchor line 416 asks for a panel and an alert on "any increase in 5 min",
-    # and neither groups by market, while a `market_id` label makes this counter one permanent
-    # series per market — ~15k of them, on a counter that never evicts. The per-market
-    # attribution lives in the logs, which carry `market_id` (anchor line 430).
     "seq_gap_total",
     "Detected sequence gaps in a venue stream",
     ["venue"],
@@ -26,6 +22,14 @@ bronze_writes_total = Counter(
 )
 bronze_write_failures_total = Counter(
     "bronze_write_failures_total", "Bronze write failures; never used without a denominator"
+)
+bronze_buffer_depth = Gauge(
+    "bronze_buffer_depth",
+    "Bronze frames buffered and not yet persisted",
+)
+bronze_spill_bytes = Gauge(
+    "bronze_spill_bytes",
+    "Bytes held in the local bronze spill directory",
 )
 ws_interframe_gap_ms = Histogram(
     "ws_interframe_gap_ms",

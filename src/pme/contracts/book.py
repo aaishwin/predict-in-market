@@ -15,30 +15,26 @@ staleness machine belong to phase 14; nothing here mutates a book.
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from .enums import BookSource, BookStatus, QtyBasis, ReasonCode
-from .quantity import Micros, PriceMicros
+from .quantity import Micros, PriceMicros, _Frozen
 
 Side = Literal["bid", "ask"]
 # Anchor line 968: an age is only meaningful with the clock it was measured against.
 AgeBasis = Literal["VENUE", "RECEIVE"]
 
 
-class BookLevel(BaseModel):
+class BookLevel(_Frozen):
     """One price level. Depth lives in the object store, never in Postgres (D-03)."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     price_micros: PriceMicros
     qty_micros: Micros
     qty_basis: QtyBasis
 
 
-class BookView(BaseModel):
+class BookView(_Frozen):
     """A point-in-time view of both sides, with the provenance the dashboard reads."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     venue: str = Field(min_length=1)
     market_id: str = Field(min_length=1)
@@ -100,10 +96,8 @@ class BookView(BaseModel):
         return self
 
 
-class BookDelta(BaseModel):
+class BookDelta(_Frozen):
     """The delta shape only. `apply`, gap detection and the state machine are P14."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     venue: str = Field(min_length=1)
     market_id: str = Field(min_length=1)
@@ -136,8 +130,9 @@ def best(levels: tuple[BookLevel, ...] | list[BookLevel], *, descending: bool = 
     """
     if not levels:
         return None
-    prices = [level.price_micros for level in levels]
-    return max(prices) if descending else min(prices)
+    if descending:
+        return max(level.price_micros for level in levels)
+    return min(level.price_micros for level in levels)
 
 
 def is_crossed(best_bid: int | None, best_ask: int | None) -> bool:
@@ -147,9 +142,7 @@ def is_crossed(best_bid: int | None, best_ask: int | None) -> bool:
     true while `is_crossed(0, 1)` is false. False when either side is unknown, as a
     missing side is an absence rather than a crossing.
     """
-    if best_bid is None or best_ask is None:
-        return False
-    return best_bid >= best_ask
+    return best_bid >= best_ask if best_bid is not None and best_ask is not None else False
 
 
 def assemble_view(

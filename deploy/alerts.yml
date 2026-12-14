@@ -1,9 +1,14 @@
 # Prometheus v3 rule file. Loaded through rule_files in deploy/prometheus.yml;
 # checked by `promtool check rules` in the CI `infra` job.
 #
-# Seven rules: the five SLOs at anchor lines 453-459, plus the two gap alerts at
-# anchor line 430. Every metric name here appears in anchor lines 414-428. A
-# rule reading a name outside that set would invent a metric nobody emits.
+# Nine rules: the five SLOs at anchor lines 453-459, the two gap alerts at
+# anchor line 430, and the two bronze writer rules from the Phase 5 plan
+# (task 19). Every metric name here appears in anchor lines 414-428 except
+# `bronze_buffer_depth` and `bronze_spill_bytes`, which Phase 5 adds to
+# src/pme/platform/metrics.py, where every other name above is declared. A
+# rule reading a name outside that set would invent a metric nobody emits, so
+# tests/platform/test_metrics.py parses this file and resolves each `bronze_*`
+# name against the registry.
 
 groups:
   - name: pme-slo
@@ -96,6 +101,64 @@ groups:
             SLO replay determinism requires byte-identical output on three frame
             sets. A mismatch means the same input produced a different result,
             so nothing computed from it can be trusted.
+
+  # A third group rather than a place in `pme-slo`: neither rule reads one of
+  # the five anchor SLO thresholds (453-459) nor one of the anchor-430 gap
+  # conditions, so filing them under either would leave that group's header
+  # comment false. They share a subject instead: the bronze writer's own
+  # health, where D-11 makes the flush the durability boundary and D-12 makes
+  # the spill its retry buffer.
+  - name: pme-bronze
+    rules:
+      # Bronze writer stalled: frames are buffered and no flush is completing.
+      # Reads `bronze_buffer_depth`, a gauge, and `bronze_writes_total`,
+      # both declared in src/pme/platform/metrics.py, where `outcome="ok"` is
+      # the success value and a duplicate insert counts as `ok` (D-13).
+      #
+      # `== 0` is exact, not a fuzzy threshold: a counter still being written
+      # moves inside any 5m window, so the steady state where `rate()` is
+      # exactly zero is that no `ok` write landed in the window, which is the
+      # state this alert means. `<= 0` would read as a typo for the same
+      # condition and behave identically, so it is not used. A restart resets
+      # the counter and shows as a lower rate, not a zero one, so a deploy on
+      # its own does not fire this.
+      - alert: BronzeWriterStalled
+        expr: |
+          bronze_buffer_depth > 0
+          and
+          rate(bronze_writes_total{outcome="ok"}[5m]) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bronze writer stalled: frames buffered, none persisted"
+          description: >-
+            bronze_buffer_depth is {{ $value }} and no bronze write has
+            reported `ok` in 5 minutes. The buffer is filling and nothing is
+            draining it, so bronze capture, the one irreplaceable artifact, is
+            not being persisted, and a restart past the buffer bound drops
+            whatever it holds. Read the writer's logged flush exception and
+            the spill directory's free space before restarting; a restart is
+            what turns a stall into a loss.
+
+      # Spill not draining. Reads `bronze_spill_bytes`, and why that gauge
+      # exists: a metric no rule or panel reads is what the registry docstring
+      # forbids.
+      - alert: BronzeSpillRetained
+        expr: bronze_spill_bytes > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bronze spill not draining: bytes held for an hour"
+          description: >-
+            bronze_spill_bytes has been {{ $value }} for an hour. The spill
+            holds the segments an upload or a raw_segment insert could not
+            persist (D-12), and the writer retries it oldest-first on every
+            tick, so an hour without progress means the retry fails the same
+            way each time. Those frames exist only as a local file: check the
+            object store's reachability and the raw_segment partitions before
+            the spill bound evicts them.
 
   - name: pme-gaps
     rules:

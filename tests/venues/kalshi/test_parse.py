@@ -1,0 +1,403 @@
+"""The Kalshi parsers against the captured venue bytes (P6-D3, P6-D5, P6-D6).
+
+Every payload is read from `fixtures/`, which holds the exact bodies the venue returned,
+so a field rename in the venue's own response fails a test instead of a type annotation.
+Expected numbers are derived from the fixture with `micros()`, an independent oracle that
+multiplies the venue's own dollar string, rather than hardcoded: a hardcoded expectation
+would only prove the parser agrees with this file.
+"""
+
+import json
+from collections.abc import Callable
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pme.contracts import (
+    BookStatus,
+    BookView,
+    Comparator,
+    GroupRole,
+    MarketStatus,
+    MarketVersion,
+    QtyBasis,
+    ReasonCode,
+    Refusal,
+    Resolution,
+    Trade,
+)
+from pme.venues.kalshi.parse import (
+    Candle,
+    KalshiEvent,
+    contract_qty_micros,
+    kalshi_status,
+    parse_candlestick,
+    parse_event,
+    parse_market,
+    parse_orderbook,
+    parse_resolution,
+    parse_trade,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+# Records which captures a case read, so the coverage case below can prove nothing was
+# skipped. pytest collects in definition order, so the coverage case runs last.
+_OPENED: set[str] = set()
+
+
+def fixture(name: str) -> Any:
+    """One captured response body, decoded from disk. Never a hand-written payload."""
+    _OPENED.add(name)
+    return json.loads((FIXTURES / name).read_text())
+
+
+def micros(text: str) -> int:
+    """A venue dollar string in micros, computed without the parser under test."""
+    return int(Decimal(text) * 1_000_000)
+
+
+def test_a_fp_count_becomes_canonical_micros_and_an_unsigned_field_refuses_a_negative() -> None:
+    """`_fp` is 2 dp and `qty_micros` is micros, so this is the one conversion."""
+    assert contract_qty_micros("13.00") == 13_000_000
+    assert contract_qty_micros("0.52") == 520_000
+    assert isinstance(contract_qty_micros("not a number"), Refusal)
+    negative = contract_qty_micros("-1.00")
+    assert isinstance(negative, Refusal)
+    assert negative.reason is ReasonCode.TICK_OFF_GRID
+    # 13.00 contracts is 13 million micros but 1300 hundredths: the trap this contains.
+    assert contract_qty_micros("13.00") != 1_300
+
+
+def test_every_vendor_status_maps_to_four_and_an_unknown_string_is_refused() -> None:
+    """P6-D5: ARCHIVED is unreachable here, and a new status is never a silent CLOSED."""
+    for raw in ("initialized", "inactive", "closed", "disputed", "amended"):
+        mapped = kalshi_status(raw)
+        assert isinstance(mapped, MarketStatus), raw
+        assert mapped is MarketStatus.CLOSED, raw
+    assert kalshi_status("active") is MarketStatus.ACTIVE
+    for raw in ("determined", "finalized"):
+        assert kalshi_status(raw) is MarketStatus.RESOLVED, raw
+    unknown = kalshi_status("scalar_settled")
+    assert isinstance(unknown, Refusal)
+    assert unknown.reason is ReasonCode.MARKET_CLOSED
+    assert "scalar_settled" in unknown.detail
+
+
+def test_a_multi_band_market_carries_its_bands_and_the_tick_depends_on_the_price() -> None:
+    """P6-D3: the tick is keyed on price, so `tick_micros` and `tick_at` can disagree."""
+    payload = fixture("markets_limit_1.json")["markets"][0]
+    version = parse_market(payload, ts_recv_ms=1_796_843_488_001)
+    assert isinstance(version, MarketVersion)
+
+    bands = payload["price_ranges"]
+    assert len(version.tick_ranges) == 3 == len(bands)
+    assert [
+        (band.start_micros, band.end_micros, band.step_micros) for band in version.tick_ranges
+    ] == [(micros(band["start"]), micros(band["end"]), micros(band["step"])) for band in bands]
+
+    steps = [micros(band["step"]) for band in bands]
+    assert version.tick_micros == min(steps) == 100
+    # A price inside each band resolves to that band's own step, derived from the fixture.
+    for band in bands:
+        inside = (micros(band["start"]) + micros(band["end"])) // 2
+        assert version.tick_at(inside) == micros(band["step"]), band
+    # The divergence P6-D3 exists for: the mid-band price is not on the scalar tick.
+    assert version.tick_at(500_000) == 1_000 != version.tick_micros
+    # 1.000000 is the top of the domain, and the band that reaches it owns it.
+    assert version.tick_at(1_000_000) == micros(bands[-1]["step"])
+
+    assert version.venue == "kalshi"
+    assert version.venue_market_id == payload["ticker"]
+    assert version.venue_status_raw == payload["status"] == "active"
+    assert version.market_status is MarketStatus.ACTIVE
+    # A leg of a multivariate collection names its collection ticker.
+    assert payload["mve_collection_ticker"]
+    assert version.group_role is GroupRole.MEMBER
+    # `custom` is an identity proposition: EQ with no numeric bound.
+    assert version.comparator is Comparator.EQ
+    assert version.threshold_micros is None
+    assert version.time_basis == "instant"
+    assert [outcome.label for outcome in version.outcomes] == ["YES", "NO"]
+
+
+def test_a_single_band_market_is_whole_and_takes_its_scalar_from_the_one_step() -> None:
+    payload = fixture("market_single_band.json")["market"]
+    version = parse_market(payload, ts_recv_ms=1_796_843_488_297)
+    assert isinstance(version, MarketVersion)
+
+    band = payload["price_ranges"][0]
+    assert len(version.tick_ranges) == 1
+    assert version.tick_micros == micros(band["step"]) == 10_000
+    assert version.tick_at(500_000) == version.tick_micros
+    assert version.group_role is GroupRole.WHOLE
+    # `structured` is also an identity: the venue names the outcome, not a bound.
+    assert payload["strike_type"] == "structured"
+    assert version.comparator is Comparator.EQ
+    assert version.threshold_micros is None
+    assert version.rules_primary == payload["rules_primary"]
+
+
+def test_a_non_binary_market_and_a_market_with_no_bands_are_refused() -> None:
+    market = fixture("markets_limit_1.json")["markets"][0]
+
+    scalar = dict(market, market_type="scalar")
+    scalar_refusal = parse_market(scalar, ts_recv_ms=1)
+    assert isinstance(scalar_refusal, Refusal)
+    assert scalar_refusal.reason is ReasonCode.SCALAR_OR_COMBO
+
+    bandless = {key: value for key, value in market.items() if key != "price_ranges"}
+    bandless_refusal = parse_market(bandless, ts_recv_ms=1)
+    assert isinstance(bandless_refusal, Refusal)
+    assert bandless_refusal.reason is ReasonCode.TICK_UNKNOWN
+
+
+def test_the_book_best_bid_is_the_last_ascending_yes_level_and_the_ask_is_derived() -> None:
+    """The venue has no ask side: `ask_yes = 1 - no_bid`, so the best ask is the highest."""
+    payload = fixture("orderbook_depth_3.json")
+    view = parse_orderbook(payload, market_id="KXNCAAMBGAME-26DEC09WSUWEB-WEB", ts_recv_ms=1)
+    assert isinstance(view, BookView)
+    assert view.status is BookStatus.LIVE
+    assert view.crossed is False
+
+    yes = payload["orderbook_fp"]["yes_dollars"]
+    no = payload["orderbook_fp"]["no_dollars"]
+    assert view.best_bid == micros(yes[-1][0]) == 300_000
+    # A NO bid at the highest NO price is the cheapest YES offer.
+    assert view.best_ask == 1_000_000 - micros(no[-1][0]) == 310_000
+
+    assert [(level.price_micros, level.qty_micros) for level in view.levels_bid] == [
+        (micros(price), micros(count)) for price, count in reversed(yes)
+    ]
+    assert [(level.price_micros, level.qty_micros) for level in view.levels_ask] == [
+        (1_000_000 - micros(price), micros(count)) for price, count in reversed(no)
+    ]
+    assert {level.qty_basis for level in view.levels_bid + view.levels_ask} == {QtyBasis.CONTRACT}
+    assert view.ts_recv_ms == 1
+    assert view.age_ms is None
+
+
+def test_an_empty_side_stays_empty_and_reads_incomplete_never_a_zero_price() -> None:
+    payload = fixture("orderbook_depth_3.json")
+    book = payload["orderbook_fp"]
+    with_empty_bid = {"orderbook_fp": {**book, "yes_dollars": []}}
+
+    view = parse_orderbook(with_empty_bid, market_id="KXEMPTY", ts_recv_ms=1)
+    assert isinstance(view, BookView)
+    assert view.levels_bid == ()
+    assert view.best_bid is None
+    assert view.best_bid != 0
+    assert view.status is BookStatus.INCOMPLETE
+    assert view.reason is ReasonCode.MISSING_SIDE
+    assert view.crossed is False
+
+
+def test_a_zero_size_level_is_absent_and_never_becomes_a_best_price() -> None:
+    """A level nobody will trade is not depth, so the surviving level is the best one."""
+    book = fixture("orderbook_depth_3.json")["orderbook_fp"]
+    yes = [[price, count] for price, count in book["yes_dollars"]]
+    no = [[price, count] for price, count in book["no_dollars"]]
+    yes[-1][1] = "0.00"
+    no[-1][1] = "0.00"
+
+    view = parse_orderbook(
+        {"orderbook_fp": {"yes_dollars": yes, "no_dollars": no}}, market_id="KXZERO", ts_recv_ms=1
+    )
+    assert isinstance(view, BookView)
+    assert [(level.price_micros, level.qty_micros) for level in view.levels_bid] == [
+        (micros(price), micros(count)) for price, count in reversed(yes[:-1])
+    ]
+    assert [(level.price_micros, level.qty_micros) for level in view.levels_ask] == [
+        (1_000_000 - micros(price), micros(count)) for price, count in reversed(no[:-1])
+    ]
+    assert view.best_bid == micros(yes[-2][0])
+    assert view.best_ask == 1_000_000 - micros(no[-2][0])
+    assert 0 not in {level.qty_micros for level in view.levels_bid + view.levels_ask}
+    assert view.status is BookStatus.LIVE
+
+    # A side whose every level is zero-sized is an absent side, not a zero-priced one.
+    all_zero = {
+        "orderbook_fp": {
+            "yes_dollars": [["0.3000", "0.00"]],
+            "no_dollars": [["0.6900", "0.00"]],
+        }
+    }
+    drained = parse_orderbook(all_zero, market_id="KXZERO", ts_recv_ms=1)
+    assert isinstance(drained, BookView)
+    assert drained.levels_bid == () == drained.levels_ask
+    assert drained.best_bid is None
+    assert drained.best_ask is None
+    assert drained.status is BookStatus.INCOMPLETE
+    assert drained.reason is ReasonCode.MISSING_SIDE
+
+
+def test_a_batch_book_parses_per_ticker_and_an_absent_book_is_refused() -> None:
+    batch = fixture("orderbooks_batch.json")["orderbooks"]
+    parsed = [
+        parse_orderbook(entry, market_id=f"batch-{index}", ts_recv_ms=1)
+        for index, entry in enumerate(batch)
+    ]
+    assert len(parsed) == 2
+    for view in parsed:
+        assert isinstance(view, BookView)
+
+    absent = parse_orderbook({"orderbook": {}}, market_id="KXNOBOOK", ts_recv_ms=1)
+    assert isinstance(absent, Refusal)
+    assert absent.reason is ReasonCode.NO_BOOK
+
+
+def test_events_keep_the_two_mecnet_facts_and_the_series_ticker_by_name() -> None:
+    payload = fixture("events_page.json")["events"]
+    events = [parse_event(event, ts_recv_ms=1) for event in payload]
+    assert len(events) == 3
+    for event in events:
+        assert isinstance(event, KalshiEvent)
+
+    elon, nato, pope = (events[0], events[1], events[2])
+    assert isinstance(elon, KalshiEvent)
+    assert isinstance(nato, KalshiEvent)
+    assert isinstance(pope, KalshiEvent)
+    assert elon.event_ticker == "KXELONMARS-99"
+    assert elon.mutually_exclusive is False
+    assert elon.collateral_return_type == ""
+    assert elon.series_ticker == "KXELONMARS"
+    assert nato.event_ticker == "KXNEXTNATOSECGEN-99"
+    assert nato.mutually_exclusive is True
+    assert nato.collateral_return_type == "MECNET"
+    assert nato.series_ticker == "KXNEXTNATOSECGEN"
+    assert pope.mutually_exclusive is True
+
+    # The single-event capture is the same event, so every carried field must agree.
+    detail = parse_event(fixture("event_mecnet.json")["event"], ts_recv_ms=1)
+    assert detail == nato
+
+
+def test_a_trade_reads_its_direction_from_the_resting_side_and_price_from_its_own_side() -> None:
+    payload = fixture("trades_page.json")["trades"]
+    trades = [parse_trade(trade, ts_recv_ms=1_796_843_489_382) for trade in payload]
+    assert len(trades) == 5
+    for trade in trades:
+        assert isinstance(trade, Trade)
+
+    source = payload[1]
+    trade = trades[1]
+    assert isinstance(trade, Trade)
+    # `taker_side` is the outcome taken; `taker_book_side` is the resting side crossed.
+    assert source["taker_side"] == "yes"
+    assert source["taker_book_side"] == "bid"
+    assert trade.taker_side == "sell"
+    assert trade.outcome_index == 0
+    assert trade.price_micros == micros(source["yes_price_dollars"]) == 100_000
+    assert trade.qty_micros == micros(source["count_fp"]) == 9_400_000
+    assert trade.venue_trade_id == source["trade_id"]
+    assert trade.market_id == source["ticker"]
+    assert trade.qty_basis is QtyBasis.CONTRACT
+    assert trade.ts_recv_ms == 1_796_843_489_382
+    assert trade.ts_exchange_ms is not None
+
+    # The NO taker prices off `no_price_dollars`, and a lifted ask is a buy.
+    first = trades[0]
+    assert isinstance(first, Trade)
+    assert first.outcome_index == 1
+    assert first.taker_side == "buy"
+    assert first.price_micros == micros(payload[0]["no_price_dollars"])
+
+
+def test_a_candle_with_no_close_is_none_and_one_with_a_close_is_its_exact_micros() -> None:
+    payload = fixture("candlesticks_window.json")["candlesticks"]
+    ticker = "KXNCAAMBGAME-26DEC09WSUWEB-WEB"
+    parsed = [parse_candlestick(candle, market_id=ticker) for candle in payload]
+    assert len(parsed) == 24 == len(payload)
+    candles: list[Candle] = []
+    for candle in parsed:
+        assert isinstance(candle, Candle)
+        candles.append(candle)
+
+    close_less = [
+        index for index, candle in enumerate(candles) if candle.price_close_micros is None
+    ]
+    # Derived from the fixture: exactly the minutes whose price section has no close.
+    assert close_less == [
+        index for index, candle in enumerate(payload) if "close_dollars" not in candle["price"]
+    ]
+    assert close_less, "the capture must contain a candle with no close for this to prove"
+    for index in close_less:
+        # A quiet minute still carries the last price, which is not this period's close,
+        # and no volume, which is why the venue omitted the close.
+        assert "previous_dollars" in payload[index]["price"]
+        assert candles[index].volume_micros == 0
+        assert candles[index].price_close_micros != 0
+
+    closed = payload[1]
+    second = candles[1]
+    assert closed["price"]["close_dollars"] == "0.2700"
+    assert second.price_close_micros == micros(closed["price"]["close_dollars"]) == 270_000
+    assert second.yes_bid_close_micros == micros(closed["yes_bid"]["close_dollars"])
+    assert second.yes_ask_close_micros == micros(closed["yes_ask"]["close_dollars"])
+    assert second.volume_micros == micros(closed["volume_fp"]) == 4_000_000
+    assert second.open_interest_micros == micros(closed["open_interest_fp"])
+    # Epoch seconds on the wire, milliseconds in the record.
+    assert second.end_period_ms == closed["end_period_ts"] * 1_000
+
+
+def test_a_settled_market_resolves_and_an_unsettled_one_is_an_absence_not_a_refusal() -> None:
+    market = fixture("market_settled.json")["markets"][0]
+    resolution = parse_resolution(market, ts_recv_ms=1_796_843_488_633)
+    assert isinstance(resolution, Resolution)
+    assert resolution.payouts_micro_usdc == (0, 1_000_000)
+    assert resolution.symmetric_payout is False
+    assert resolution.status == "finalized" == market["status"]
+    assert resolution.market_id == market["ticker"]
+    assert resolution.settlement_value_micros == micros(market["settlement_value_dollars"]) == 0
+    assert resolution.observed_at_ms == 1_796_843_488_633
+    assert resolution.resolution_source is None
+
+    for not_yet in ("", None):
+        assert parse_resolution(dict(market, result=not_yet), ts_recv_ms=1) is None
+
+    scalar = dict(market, result="scalar")
+    refused = parse_resolution(scalar, ts_recv_ms=1)
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.SETTLEMENT_DIVERGENCE
+
+
+def test_the_error_fixture_documents_the_401_the_client_decodes() -> None:
+    body = fixture("error_401_bogus_key.json")
+    assert body["error"]["code"] == "authentication_error"
+
+
+def test_the_endpoint_cost_capture_holds_the_documented_default() -> None:
+    body = fixture("endpoint_costs.json")
+    assert body["default_cost"] == 10
+
+
+PARSERS: list[tuple[str, Callable[..., Any], dict[str, Any]]] = [
+    ("parse_market", parse_market, {"ts_recv_ms": 1}),
+    ("parse_event", parse_event, {"ts_recv_ms": 1}),
+    ("parse_trade", parse_trade, {"ts_recv_ms": 1}),
+    ("parse_resolution", parse_resolution, {"ts_recv_ms": 1}),
+    ("parse_orderbook", parse_orderbook, {"market_id": "KXQA-1", "ts_recv_ms": 1}),
+    ("parse_candlestick", parse_candlestick, {"market_id": "KXQA-1"}),
+]
+
+
+@pytest.mark.parametrize(("name", "parser", "kwargs"), PARSERS)
+@pytest.mark.parametrize("payload", [None, [], (), "x", 7, {}, [{}]])
+def test_every_parser_refuses_a_payload_that_is_not_a_non_empty_object(
+    name: str, parser: Callable[..., Any], kwargs: dict[str, Any], payload: object
+) -> None:
+    """A body that is not an object is refused, because a raise kills a capture loop."""
+    result = parser(payload, **kwargs)
+    assert isinstance(result, Refusal), f"{name}({payload!r}) returned {result!r}"
+    assert result.reason is ReasonCode.TICK_OFF_GRID
+    assert type(payload).__name__ in result.detail, result.detail
+
+
+def test_every_captured_fixture_is_consumed_and_named_in_provenance() -> None:
+    """A capture on disk that no case reads is a fixture nobody verifies."""
+    on_disk = {path.name for path in FIXTURES.glob("*.json")}
+    assert on_disk == _OPENED
+    provenance = (FIXTURES / "_provenance.yaml").read_text()
+    for name in sorted(on_disk):
+        assert name in provenance, f"{name} is on disk but not in _provenance.yaml"
