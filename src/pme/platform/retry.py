@@ -6,15 +6,11 @@ MAX_RETRY_AFTER_S = 300.0
 
 
 def parse_retry_after(value: str | None) -> float | None:
-    if value is None:
-        return None
     try:
-        seconds = float(value.strip())
+        seconds = float((value or "").strip())
     except ValueError:
         return None
-    if not math.isfinite(seconds):
-        return None
-    return min(max(0.0, seconds), MAX_RETRY_AFTER_S)
+    return min(max(0.0, seconds), MAX_RETRY_AFTER_S) if math.isfinite(seconds) else None
 
 
 @dataclass(frozen=True)
@@ -32,13 +28,11 @@ class RetryPolicy:
     def schedule(
         self, retry_after_s: float | None = None, rng: random.Random | None = None
     ) -> list[float]:
+        if retry_after_s is not None:
+            return [retry_after_s] * (self.max_attempts - 1)
         source = rng or random
-        delays: list[float] = []
-        ceiling = self.base_delay_s
-        for _ in range(1, self.max_attempts):
-            if retry_after_s is not None:
-                delays.append(retry_after_s)
-                continue
-            delays.append(source.uniform(0.0, min(self.max_delay_s, ceiling)))
-            ceiling *= 2.0
-        return delays
+        # 2 ** 1023 is the largest float-safe power of two; past it the delay is max_delay_s
+        return [
+            source.uniform(0.0, min(self.max_delay_s, self.base_delay_s * 2 ** min(n, 1023)))
+            for n in range(self.max_attempts - 1)
+        ]

@@ -15,11 +15,11 @@ READ_PATH = "/read-only-probe"
 @pytest.fixture
 def read_client() -> Iterator[TestClient]:
 
-    def _handler() -> dict[str, str]:
+    def handler() -> dict[str, str]:
         return {"ok": "read"}
 
     original_length = len(read_router.routes)
-    read_router.add_api_route(READ_PATH, _handler, methods=["GET"])
+    read_router.add_api_route(READ_PATH, handler, methods=["GET"])
     isolated = FastAPI()
     isolated.include_router(read_router)
     try:

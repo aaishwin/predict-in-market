@@ -7,7 +7,7 @@ from pme.platform.retry import RetryPolicy
 SEEDS = [0, 1, 7, 42, 2024]
 
 
-def _reference_schedule(
+def reference_schedule(
     policy: RetryPolicy, rng: random.Random, retry_after_s: float | None = None
 ) -> list[float]:
     delays: list[float] = []
@@ -41,7 +41,7 @@ def test_the_schedule_is_value_identical_to_the_old_formula(
     )
 
     got = policy.schedule(rng=random.Random(seed))
-    want = _reference_schedule(policy, random.Random(seed))
+    want = reference_schedule(policy, random.Random(seed))
 
     assert got == want, (
         f"seed={seed} max_attempts={max_attempts} base={base_delay_s} max={max_delay_s}: "
@@ -99,4 +99,4 @@ def test_base_above_max_behaves_as_before() -> None:
 
     assert len(delays) == 5
     assert all(0.0 <= delay <= 1.0 for delay in delays), delays
-    assert delays == _reference_schedule(policy, random.Random(11))
+    assert delays == reference_schedule(policy, random.Random(11))

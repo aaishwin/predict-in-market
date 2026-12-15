@@ -15,7 +15,7 @@ from pme.contracts.quantity import (
 )
 
 
-def _leg(basis: QtyBasis, unit: Unit = Unit.MICROS, value: int = 100) -> Quantified:
+def leg(basis: QtyBasis, unit: Unit = Unit.MICROS, value: int = 100) -> Quantified:
     return Quantified(value=value, unit=unit, qty_basis=basis)
 
 
@@ -30,12 +30,12 @@ def test_refusal_accepts_a_non_empty_detail() -> None:
 
 
 def test_assert_same_basis_accepts_two_contract_legs() -> None:
-    assert_same_basis(_leg(QtyBasis.CONTRACT), _leg(QtyBasis.CONTRACT))
+    assert_same_basis(leg(QtyBasis.CONTRACT), leg(QtyBasis.CONTRACT))
 
 
 def test_assert_same_basis_raises_and_names_both_bases() -> None:
     with pytest.raises(BasketBasisMismatch) as excinfo:
-        assert_same_basis(_leg(QtyBasis.CONTRACT), _leg(QtyBasis.SHARE))
+        assert_same_basis(leg(QtyBasis.CONTRACT), leg(QtyBasis.SHARE))
     message = str(excinfo.value)
     assert "contract" in message
     assert "share" in message

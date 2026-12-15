@@ -43,12 +43,12 @@ def test_the_metric_name_survives_in_the_exposition() -> None:
     assert metrics_module.seq_gap_total._name == "seq_gap"
 
 
-def _alerts_text() -> str:
+def alerts_text() -> str:
     return ALERTS.read_text()
 
 
 def test_the_seq_gap_alert_still_uses_increase_over_five_minutes() -> None:
-    text = _alerts_text()
+    text = alerts_text()
     block = text[text.index("alert: SeqGapDetected") :]
     block = block[: block.index("- alert:")]
 
@@ -57,7 +57,7 @@ def test_the_seq_gap_alert_still_uses_increase_over_five_minutes() -> None:
 
 
 def test_the_alert_rule_names_no_label_that_no_longer_exists() -> None:
-    text = _alerts_text()
+    text = alerts_text()
     for line in text.splitlines():
         if "seq_gap_total" in line:
             assert "market_id" not in line, line
@@ -65,7 +65,7 @@ def test_the_alert_rule_names_no_label_that_no_longer_exists() -> None:
 
 
 def test_no_alert_rule_in_the_file_mentions_a_market_label_at_all() -> None:
-    text = _alerts_text()
+    text = alerts_text()
 
     assert "market_id" not in text
 

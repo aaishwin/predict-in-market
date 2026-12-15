@@ -14,7 +14,7 @@ from pme.bronze.writer import ObjectStoreError, ObstoreStore, rehash_object
 from pme.platform.settings import Settings
 
 
-def _settings(**overrides: object) -> Settings:
+def settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "s3_endpoint_url": "http://localhost:8333",
         "s3_bucket": "pme-bronze",
@@ -27,7 +27,7 @@ def _settings(**overrides: object) -> Settings:
 
 
 def test_s3store_accepts_the_checksum_argument_and_the_http_client_option() -> None:
-    store = ObstoreStore(_settings())
+    store = ObstoreStore(settings())
     assert isinstance(store._store, S3Store)
 
 
@@ -38,7 +38,7 @@ def test_s3store_rejects_an_unknown_configuration_key() -> None:
 
 
 def test_missing_key_is_none_and_bytes_round_trip(tmp_path: Path) -> None:
-    store = ObstoreStore(_settings())
+    store = ObstoreStore(settings())
     payload = b"bronze-bytes"
     body = tmp_path / "part.parquet"
     body.write_bytes(payload)
@@ -54,7 +54,7 @@ def test_missing_key_is_none_and_bytes_round_trip(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 def test_head_reports_the_uploaded_size(tmp_path: Path) -> None:
-    store = ObstoreStore(_settings())
+    store = ObstoreStore(settings())
     body = tmp_path / "part.parquet"
     body.write_bytes(b"x" * 1234)
     key = f"bronze/test/{uuid.uuid4().hex}.parquet"
@@ -65,7 +65,7 @@ def test_head_reports_the_uploaded_size(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 def test_get_returns_the_uploaded_bytes(tmp_path: Path) -> None:
-    store = ObstoreStore(_settings())
+    store = ObstoreStore(settings())
     body = tmp_path / "part.parquet"
     payload = b"\x00\x01raw payload\xff"
     body.write_bytes(payload)
@@ -77,13 +77,13 @@ def test_get_returns_the_uploaded_bytes(tmp_path: Path) -> None:
 
 @pytest.mark.integration
 def test_missing_key_returns_none() -> None:
-    store = ObstoreStore(_settings())
+    store = ObstoreStore(settings())
     assert store.head(f"bronze/test/{uuid.uuid4().hex}.parquet") is None
 
 
 @pytest.mark.integration
 def test_a_bad_credential_raises_permission_denied(tmp_path: Path) -> None:
-    store = ObstoreStore(_settings(s3_secret_access_key=SecretStr("wrong-secret")))
+    store = ObstoreStore(settings(s3_secret_access_key=SecretStr("wrong-secret")))
     body = tmp_path / "part.parquet"
     body.write_bytes(b"x")
 

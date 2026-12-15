@@ -40,7 +40,7 @@ HOSTILE_NAMES = [
 ]
 
 
-def _key(**overrides: object) -> str:
+def key(**overrides: object) -> str:
     kwargs: dict[str, object] = {
         "prefix": PREFIX,
         "venue": "kalshi",
@@ -54,65 +54,65 @@ def _key(**overrides: object) -> str:
     return object_key(**kwargs)  # type: ignore[arg-type]
 
 
-def _ms(moment: datetime.datetime) -> int:
+def ms(moment: datetime.datetime) -> int:
     return (moment - _EPOCH_MOMENT) // datetime.timedelta(milliseconds=1)
 
 
 def test_the_key_is_the_documented_layout() -> None:
-    assert _key() == (
+    assert key() == (
         f"bronze/venue=kalshi/channel=orderbook_delta/dt=2026-03-02/hour=05/epoch=7/"
         f"part-{part_id(SHA)}.parquet"
     )
 
 
 def test_an_empty_prefix_starts_the_key_at_the_venue_segment() -> None:
-    assert _key(prefix="").startswith("venue=kalshi/")
+    assert key(prefix="").startswith("venue=kalshi/")
 
 
 def test_a_multi_segment_prefix_is_kept_whole() -> None:
-    assert _key(prefix="raw/bronze").startswith("raw/bronze/venue=kalshi/")
+    assert key(prefix="raw/bronze").startswith("raw/bronze/venue=kalshi/")
 
 
 @pytest.mark.parametrize("prefix", ["/bronze", "bronze/", "bronze//x", "bro..nze", ".."])
 def test_a_malformed_prefix_is_refused(prefix: str) -> None:
     with pytest.raises(ValueError):
-        _key(prefix=prefix)
+        key(prefix=prefix)
 
 
 @pytest.mark.parametrize("name", HOSTILE_NAMES)
 def test_a_hostile_name_is_refused_as_venue_and_as_channel(name: str) -> None:
     with pytest.raises(ValueError):
-        _key(venue=name)
+        key(venue=name)
     with pytest.raises(ValueError):
-        _key(channel=name)
+        key(channel=name)
 
 
 @given(st.text(max_size=80))
 def test_no_accepted_name_can_escape_the_prefix(name: str) -> None:
     try:
-        key = _key(venue=name)
+        built = key(venue=name)
     except ValueError:
         return
-    assert key.startswith(f"{PREFIX}/venue=")
+    assert built.startswith(f"{PREFIX}/venue=")
     assert "/" not in name
     assert ".." not in name
-    assert parse_key(key, prefix=PREFIX).venue == name
+    assert parse_key(built, prefix=PREFIX).venue == name
 
 
 @given(st.text(max_size=80))
 def test_no_accepted_channel_can_escape_the_prefix(name: str) -> None:
     try:
-        key = _key(channel=name)
+        built = key(channel=name)
     except ValueError:
         return
-    assert key.startswith(f"{PREFIX}/venue=kalshi/channel=")
+    assert built.startswith(f"{PREFIX}/venue=kalshi/channel=")
     assert "/" not in name
-    assert parse_key(key, prefix=PREFIX).channel == name
+    assert parse_key(built, prefix=PREFIX).channel == name
 
 
 def test_the_error_names_the_value_and_the_rule() -> None:
     with pytest.raises(ValueError) as caught:
-        _key(venue="../etc")
+        key(venue="../etc")
     message = str(caught.value)
     assert "'../etc'" in message
     assert "[a-z0-9][a-z0-9_-]{0,63}" in message
@@ -120,7 +120,7 @@ def test_the_error_names_the_value_and_the_rule() -> None:
 
 def test_a_long_hostile_name_is_truncated_in_the_error() -> None:
     with pytest.raises(ValueError) as caught:
-        _key(venue="A" * 100_000)
+        key(venue="A" * 100_000)
     assert len(str(caught.value)) < 500
 
 
@@ -193,14 +193,14 @@ def test_the_key_round_trips(
     ],
 )
 def test_a_key_off_the_layout_is_refused(mangle: object) -> None:
-    key = _key()
+    built = key()
     with pytest.raises(ValueError):
-        parse_key(mangle(key), prefix=PREFIX)  # type: ignore[operator]
+        parse_key(mangle(built), prefix=PREFIX)  # type: ignore[operator]
 
 
 def test_a_key_under_a_different_prefix_is_refused() -> None:
     with pytest.raises(ValueError):
-        parse_key(_key(), prefix="raw")
+        parse_key(key(), prefix="raw")
 
 
 @pytest.mark.parametrize(
@@ -240,7 +240,7 @@ def test_the_hour_rolls_over_on_the_hour_boundary() -> None:
 
 
 def test_the_day_rolls_over_across_a_leap_day() -> None:
-    last_ms_of_the_28th = _ms(
+    last_ms_of_the_28th = ms(
         datetime.datetime(2024, 2, 28, 23, 59, 59, 999_000, tzinfo=datetime.UTC)
     )
     assert dt_hour(last_ms_of_the_28th) == (datetime.date(2024, 2, 28), 23)

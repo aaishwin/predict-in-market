@@ -1,9 +1,10 @@
 import asyncio
 from collections import deque
 from dataclasses import dataclass
-from typing import Protocol
 
 from pme.platform.clock import Clock
+from pme.platform.limits import Budget as Budget
+from pme.platform.limits import check_caps, page_limit
 
 WINDOW_S = 10.0
 
@@ -53,9 +54,7 @@ class Endpoint:
             raise ValueError(f"{self.name}: {self.surface!r} is not a surface, one of {SURFACES}")
         if self.method not in METHODS:
             raise ValueError(f"{self.name}: {self.method!r} is not a method, one of {METHODS}")
-        for ceiling in (self.max_ids, self.max_limit):
-            if ceiling is not None and ceiling < 1:
-                raise ValueError(f"{self.name}: {ceiling} is not a usable ceiling")
+        check_caps(self.name, self.max_ids, self.max_limit)
         if not self.pools:
             raise ValueError(f"{self.name}: charges no pool, so nothing would throttle it")
         if len(set(self.pools)) != len(self.pools):
@@ -73,13 +72,7 @@ class Endpoint:
         return items
 
     def clamp_limit(self, requested: int | None) -> int | None:
-        if requested is None:
-            return None
-        if requested < 1:
-            raise ValueError(f"{self.name}: a page size of {requested} is not positive")
-        if self.max_limit is None:
-            return requested
-        return min(requested, self.max_limit)
+        return page_limit(self.name, requested, None, self.max_limit)
 
 
 GAMMA_MARKETS = Endpoint(
@@ -115,26 +108,11 @@ GAMMA_EVENT = Endpoint(name="/events/{id}", surface="gamma", method="GET", pools
 
 CLOB_BOOK = Endpoint(name="/book", surface="clob", method="GET", pools=("clob", "clob:book"))
 CLOB_PRICE = Endpoint(name="/price", surface="clob", method="GET", pools=("clob", "clob:book"))
-CLOB_BOOKS = Endpoint(
-    name="/books",
-    surface="clob",
-    method="POST",
-    max_ids=500,
-    pools=("clob", "clob:books"),
-)
+CLOB_BOOKS = Endpoint("/books", "clob", "POST", ("clob", "clob:books"), max_ids=500)
 
 DATA_TOKENS = Endpoint(name="/v2/tokens", surface="data", method="GET", pools=("data",))
 DATA_RESOLUTIONS = Endpoint(name="/v2/resolutions", surface="data", method="GET", pools=("data",))
-DATA_PRICES_HISTORY = Endpoint(
-    name="/v2/prices-history",
-    surface="data",
-    method="GET",
-    pools=("data", "data:prices-history"),
-)
-
-
-class Budget(Protocol):
-    async def acquire(self, endpoint: Endpoint, items: int = 1) -> None: ...
+DATA_PRICES_HISTORY = Endpoint("/v2/prices-history", "data", "GET", ("data", "data:prices-history"))
 
 
 class InProcessBudget:
@@ -145,30 +123,24 @@ class InProcessBudget:
     def wait_s(self, endpoint: Endpoint, items: int = 1) -> float:
         endpoint.check_items(items)
         now = self._clock.monotonic_s()
-        return max(self._pool_wait_s(pool, now) for pool in endpoint.pools)
+        return max(self.pool_wait_s(pool, now) for pool in endpoint.pools)
 
     def charged(self, pool: str) -> int:
-        return len(self._live_charges(pool, self._clock.monotonic_s()))
+        return len(self.live_charges(pool, self._clock.monotonic_s()))
 
     async def acquire(self, endpoint: Endpoint, items: int = 1) -> None:
-        while True:
-            wait = self.wait_s(endpoint, items)
-            if wait <= 0.0:
-                break
+        while (wait := self.wait_s(endpoint, items)) > 0.0:
             await asyncio.sleep(wait)
         now = self._clock.monotonic_s()
         for pool in endpoint.pools:
             self._charges.setdefault(pool, deque()).append(now)
 
-    def _live_charges(self, pool: str, now: float) -> deque[float]:
+    def live_charges(self, pool: str, now: float) -> deque[float]:
         stamps = self._charges.setdefault(pool, deque())
-        cutoff = now - WINDOW_S
-        while stamps and stamps[0] <= cutoff:
+        while stamps and stamps[0] <= now - WINDOW_S:
             stamps.popleft()
         return stamps
 
-    def _pool_wait_s(self, pool: str, now: float) -> float:
-        stamps = self._live_charges(pool, now)
-        if len(stamps) < window_allowance(pool):
-            return 0.0
-        return stamps[0] + WINDOW_S - now
+    def pool_wait_s(self, pool: str, now: float) -> float:
+        stamps = self.live_charges(pool, now)
+        return 0.0 if len(stamps) < window_allowance(pool) else stamps[0] + WINDOW_S - now

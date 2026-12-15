@@ -1,6 +1,7 @@
 import json
 import logging
-from collections.abc import Iterator
+from collections import OrderedDict
+from collections.abc import Iterator, MutableMapping
 from typing import Any
 
 import pytest
@@ -12,14 +13,37 @@ from pme.platform.logging import (
     bind_context,
     clear_context,
     configure_logging,
+    redact_event_dict,
 )
 
 
 @pytest.fixture(autouse=True)
-def _clean_context() -> Iterator[None]:
+def clean_context() -> Iterator[None]:
     clear_context()
     yield
     clear_context()
+
+
+class TrackingMapping(MutableMapping[str, Any]):
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.inner = dict(data)
+        self.writes = 0
+
+    def __getitem__(self, key: str) -> Any:
+        return self.inner[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self.writes += 1
+        self.inner[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        del self.inner[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.inner)
+
+    def __len__(self) -> int:
+        return len(self.inner)
 
 
 def logged_line(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
@@ -109,7 +133,7 @@ def test_stdlib_extras_survive_the_foreign_chain(
     assert payload["reason_code"] == "decode"
 
 
-def _fail_with_a_secret_local(secret: str) -> None:
+def fail_with_a_secret_local(secret: str) -> None:
     raise ValueError("boom")
 
 
@@ -119,7 +143,7 @@ def test_a_traceback_is_structured_and_keeps_no_locals(
     configure_logging()
 
     try:
-        _fail_with_a_secret_local("SIGNING-KEY-MATERIAL")
+        fail_with_a_secret_local("SIGNING-KEY-MATERIAL")
     except ValueError:
         logging.getLogger("pme.conn").exception("handler failed")
 
@@ -130,3 +154,43 @@ def test_a_traceback_is_structured_and_keeps_no_locals(
     assert exception[0]["frames"], "no frames: the traceback was dropped again"
     assert "locals" not in exception[0]["frames"][0]
     assert "SIGNING-KEY-MATERIAL" not in out
+
+
+def test_redact_event_dict_masks_in_place_and_returns_the_same_mapping() -> None:
+    event: OrderedDict[str, Any] = OrderedDict(
+        [
+            ("event", "signed request"),
+            ("authorization", "Bearer raw-token"),
+            ("nested", {"api_key": "raw-key", "kept": 1}),
+        ]
+    )
+
+    returned = redact_event_dict(None, "info", event)
+
+    assert returned is event
+    assert isinstance(returned, OrderedDict)
+    assert list(event) == ["event", "authorization", "nested"]
+    assert event["authorization"] == "***"
+    assert event["nested"] == {"api_key": "***", "kept": 1}
+    assert "raw-token" not in repr(event)
+    assert "raw-key" not in repr(event)
+
+
+def test_redact_event_dict_preserves_a_custom_mutable_mapping_type() -> None:
+    event = TrackingMapping({"event": "x", "api_key": "raw", "safe": "kept"})
+
+    returned = redact_event_dict(None, "info", event)
+
+    assert returned is event
+    assert type(returned) is TrackingMapping
+    assert dict(event) == {"event": "x", "api_key": "***", "safe": "kept"}
+    assert event.writes > 0, "the caller's mapping was never updated"
+
+
+def test_redact_event_dict_leaves_every_non_secret_key_untouched() -> None:
+    event: dict[str, Any] = {"event": "x", "venue": "kalshi", "count": 3}
+
+    returned = redact_event_dict(None, "info", event)
+
+    assert returned is event
+    assert event == {"event": "x", "venue": "kalshi", "count": 3}

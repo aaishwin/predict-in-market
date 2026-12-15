@@ -10,17 +10,17 @@ BACKUP = REPO_ROOT / "deploy" / "backup.md"
 MAINTENANCE_COMMAND = "python -m pme.store.partitions"
 
 
-def _read(path: Path) -> str:
+def read(path: Path) -> str:
     assert path.is_file(), f"{path} is missing"
     return path.read_text(encoding="utf-8")
 
 
-def _fenced_blocks(text: str, language: str) -> list[str]:
+def fenced_blocks(text: str, language: str) -> list[str]:
     return re.findall(rf"```{language}\n(.*?)```", text, flags=re.DOTALL)
 
 
 def test_readme_development_block_runs_the_migration() -> None:
-    blocks = _fenced_blocks(_read(README), "bash")
+    blocks = fenced_blocks(read(README), "bash")
     assert blocks, "README.md has no ```bash block"
     development = next((block for block in blocks if MAINTENANCE_COMMAND in block), None)
     assert development is not None, (
@@ -35,7 +35,7 @@ def test_readme_development_block_runs_the_migration() -> None:
 
 def test_readme_runs_the_migration_before_the_partition_step() -> None:
     development = next(
-        block for block in _fenced_blocks(_read(README), "bash") if MAINTENANCE_COMMAND in block
+        block for block in fenced_blocks(read(README), "bash") if MAINTENANCE_COMMAND in block
     )
     migrate = development.index("alembic upgrade head")
     partition = development.index(MAINTENANCE_COMMAND)
@@ -45,7 +45,7 @@ def test_readme_runs_the_migration_before_the_partition_step() -> None:
 
 
 def test_backup_schedule_has_a_daily_cron_line_for_partition_maintenance() -> None:
-    blocks = _fenced_blocks(_read(BACKUP), "cron")
+    blocks = fenced_blocks(read(BACKUP), "cron")
     assert blocks, "deploy/backup.md has no ```cron block under Schedule"
     lines = [line.strip() for block in blocks for line in block.splitlines() if line.strip()]
     scheduled = [line for line in lines if MAINTENANCE_COMMAND in line]
@@ -59,7 +59,7 @@ def test_backup_schedule_has_a_daily_cron_line_for_partition_maintenance() -> No
 
 
 def test_backup_schedule_explains_what_breaks_without_the_partition_step() -> None:
-    text = " ".join(_read(BACKUP).split())
+    text = " ".join(read(BACKUP).split())
     assert "no partition of relation" in text, (
         "deploy/backup.md does not name the failure a missing partition step causes, so the "
         "cron line reads as optional"

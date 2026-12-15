@@ -9,7 +9,7 @@ LARGE = 2_000
 SAMPLES = 3
 
 
-def _fastest(fn: Any, n: int) -> float:
+def fastest(fn: Any, n: int) -> float:
     def once() -> float:
         started = time.perf_counter()
         fn(n)
@@ -19,32 +19,32 @@ def _fastest(fn: Any, n: int) -> float:
     return min(once() for _ in range(SAMPLES))
 
 
-def _linear(n: int) -> dict[int, int]:
+def linear(n: int) -> dict[int, int]:
     return Counter(range(n))
 
 
-def _quadratic(n: int) -> int:
+def quadratic(n: int) -> int:
     indices = list(range(n))
     return sum(indices.count(index) for index in indices)
 
 
-def _ratio(fn: Any) -> float:
-    return _fastest(fn, LARGE) / _fastest(fn, SMALL)
+def ratio(fn: Any) -> float:
+    return fastest(fn, LARGE) / fastest(fn, SMALL)
 
 
 def test_the_quadratic_form_crosses_the_bound() -> None:
-    ratio = _ratio(_quadratic)
+    measured = ratio(quadratic)
 
-    assert ratio > MAX_SCALING_RATIO, (
-        f"a quadratic detector measured {ratio:.1f}x (bound {MAX_SCALING_RATIO})"
+    assert measured > MAX_SCALING_RATIO, (
+        f"a quadratic detector measured {measured:.1f}x (bound {MAX_SCALING_RATIO})"
     )
 
 
 def test_the_linear_form_stays_under_the_bound() -> None:
-    ratio = _ratio(_linear)
+    measured = ratio(linear)
 
-    assert ratio < MAX_SCALING_RATIO, (
-        f"a linear detector measured {ratio:.1f}x (bound {MAX_SCALING_RATIO})"
+    assert measured < MAX_SCALING_RATIO, (
+        f"a linear detector measured {measured:.1f}x (bound {MAX_SCALING_RATIO})"
     )
 
 

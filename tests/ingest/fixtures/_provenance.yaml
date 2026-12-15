@@ -1,0 +1,139 @@
+---
+# Provenance for the fixtures under tests/ingest/fixtures/ and the venue
+# fixtures the Phase 8 ingest tests reuse by path.
+#
+# Why this file exists: a fixture with no provenance is an assertion nobody
+# can re-derive. There was no live network for this task, so nothing here was
+# captured by it. Every new file is `kind: doc-derived`: built from the
+# documented shapes and from the key sets of the recorded captures that
+# already exist in this repository. A doc-derived file is an assertion about
+# the documentation, never an observation of the venue, and a live probe that
+# disagrees with one wins.
+#
+# Nothing below is marked `recorded`. Where a test needs real venue bytes it
+# reads an existing recorded capture from tests/venues/ and the path is named
+# in `reused:` below.
+
+schema_version: 1
+fixture_dir: tests/ingest/fixtures
+captured_by: "phase 8 ingest task; no network was available"
+capture_metadata_recorded: false
+captured_at: unknown
+openapi_version: unknown
+
+files:
+
+  - file: kalshi_markets_page_200.json
+    kind: doc-derived
+    endpoint: https://api.elections.kalshi.com/trade-api/v2/markets
+    request: unknown
+    # Built for GET /markets?limit=100: one page of three id-only market
+    # objects and an empty cursor, which ends the walk as CURSOR_EMPTY.
+    http_status: 200
+    note: >-
+      the documented response key "markets", with the id field "ticker" that
+      tests/venues/kalshi/test_pagination.py already pins, and the "cursor"
+      key the walker reads. Objects carry only the ticker the ingest walker
+      needs; the full market object is recorded in
+      tests/venues/kalshi/fixtures/markets_limit_1.json.
+    load_bearing: >-
+      one bronze frame per HTTP response: the raw bytes of this file are the
+      payload the rest_markets channel must write verbatim
+
+  - file: kalshi_events_page_200.json
+    kind: doc-derived
+    endpoint: https://api.elections.kalshi.com/trade-api/v2/events
+    request: unknown
+    # Built for GET /events?limit=100.
+    http_status: 200
+    note: >-
+      response key "events", id field "event_ticker", empty "cursor"; the
+      recorded events_page.json in tests/venues/kalshi/fixtures uses the same
+      three keys.
+    load_bearing: >-
+      the rest_events channel payload, and the route sentinel kalshi:/events
+
+  - file: kalshi_series_page_200.json
+    kind: doc-derived
+    endpoint: https://api.elections.kalshi.com/trade-api/v2/series
+    request: unknown
+    # Built for GET /series?limit=100.
+    http_status: 200
+    note: >-
+      ASSUMED SHAPE. No live capture of GET /series exists in this repository.
+      The plan lists the list shape as unconfirmed: response key "series", id
+      field "ticker", payload "cursor" are taken from the documented shape and
+      from the /events walker, not from an observation. A live probe that
+      disagrees with this file replaces it.
+    load_bearing: >-
+      walk_series reads "series" and ticker ids, so rest_series writes the raw
+      bytes of this file to bronze under the sentinel kalshi:/series
+
+reused:
+
+  - path: tests/venues/kalshi/fixtures/orderbooks_batch.json
+    kind: recorded
+    origin: >-
+      existing Phase 6 recorded capture, reused by path and not copied;
+      captured_at_utc 2026-12-09T19:11:30Z per that directory's _provenance.yaml
+    # The one recorded capture the ingest tests read as bytes.
+    load_bearing: >-
+      a GET /markets/orderbooks batch response. tests/ingest/test_kalshi_rest.py
+      asserts the rest_orderbooks frame payload equals these bytes exactly.
+
+  - path: tests/venues/polymarket/fixtures/gamma_markets_keyset_200.json
+    kind: doc-derived
+    origin: "tests/venues/polymarket/fixtures/_provenance.yaml"
+    load_bearing: >-
+      the base market object the ingest tests copy and re-key to build many
+      markets with decimal token ids, and a Gamma keyset page envelope
+
+  - path: tests/venues/polymarket/fixtures/gamma_events_200.json
+    kind: recorded
+    origin: >-
+      event1.json capture, renamed; see
+      tests/venues/polymarket/fixtures/_provenance.yaml
+    load_bearing: >-
+      the one event object the rest_events walk parses from an /events/keyset
+      response
+
+  - path: tests/venues/polymarket/fixtures/clob_books_200.json
+    kind: doc-derived
+    origin: "tests/venues/polymarket/fixtures/_provenance.yaml"
+    load_bearing: >-
+      the POST /books response body the rest_books channel writes to bronze
+
+generated:
+
+  # Page bodies built inline in the tests rather than stored as files. They
+  # follow the same shapes as the doc-derived files above.
+  - what: Kalshi /markets pages with 7 or 250 tickers
+    where: tests/ingest/test_kalshi_rest.py
+    kind: doc-derived
+    note: >-
+      id-only market objects and a cursor, sized to prove the orderbook batch
+      chunking: capacity 1000 sends 100/100/50, the default rest lane sends
+      chunks of 3
+
+  - what: Kalshi /markets pages with a repeated cursor to trip CursorStalled
+    where: tests/ingest/test_kalshi_rest.py
+    kind: doc-derived
+
+  - what: >-
+      Gamma /markets/keyset pages with 600 markets carrying 1200 distinct
+      decimal token ids
+    where: tests/ingest/test_polymarket_rest.py
+    kind: doc-derived
+    note: >-
+      built by copying the first market of gamma_markets_keyset_200.json and
+      replacing its decimal id and clobTokenIds string per market, so every
+      market parses as a MarketVersion with two outcomes. Sized to prove three
+      POST /books calls of 500/500/200 and zero GET /book calls.
+
+  - what: error bodies for refused batches
+    where: >-
+      tests/ingest/test_kalshi_rest.py and tests/ingest/test_polymarket_rest.py
+    kind: doc-derived
+    note: >-
+      a 400 JSON error envelope for the failed book batch case; the client
+      classifies a 4xx as a refusal so the test is one attempt with no retry

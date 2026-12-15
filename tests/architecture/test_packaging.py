@@ -15,7 +15,7 @@ _LOWER_BOUND = re.compile(
 )
 
 
-def _table(*keys: str) -> dict[str, object]:
+def table(*keys: str) -> dict[str, object]:
     node: object = tomllib.loads(PYPROJECT.read_text())
     for key in keys:
         assert isinstance(node, dict), f"{'.'.join(keys)}: {key!r} is not under a table"
@@ -25,7 +25,7 @@ def _table(*keys: str) -> dict[str, object]:
     return node
 
 
-def _entries(*keys: str) -> list[str]:
+def entries(*keys: str) -> list[str]:
     node: object = tomllib.loads(PYPROJECT.read_text())
     for key in keys:
         assert isinstance(node, dict), f"{'.'.join(keys)}: {key!r} is not under a table"
@@ -34,9 +34,9 @@ def _entries(*keys: str) -> list[str]:
     return [entry for entry in node if isinstance(entry, str)]
 
 
-def _names(*keys: str) -> set[str]:
+def names(*keys: str) -> set[str]:
     return {
-        entry.split(">")[0].split("=")[0].split("[")[0].strip().lower() for entry in _entries(*keys)
+        entry.split(">")[0].split("=")[0].split("[")[0].strip().lower() for entry in entries(*keys)
     }
 
 
@@ -45,9 +45,9 @@ def test_the_package_ships_a_py_typed_marker() -> None:
     assert PY_TYPED.read_text().strip() == ""
 
 
-def _lower_bounds(*keys: str) -> dict[str, tuple[int, ...]]:
+def lower_bounds(*keys: str) -> dict[str, tuple[int, ...]]:
     bounds: dict[str, tuple[int, ...]] = {}
-    for entry in _entries(*keys):
+    for entry in entries(*keys):
         match = _LOWER_BOUND.match(entry)
         if match is not None:
             bounds[match[1].lower()] = tuple(int(part) for part in match[2].split("."))
@@ -55,24 +55,24 @@ def _lower_bounds(*keys: str) -> dict[str, tuple[int, ...]]:
 
 
 def test_httpx_is_a_runtime_dependency() -> None:
-    assert "httpx" in _names("project", "dependencies"), sorted(_names("project", "dependencies"))
+    assert "httpx" in names("project", "dependencies"), sorted(names("project", "dependencies"))
 
-    bound = _lower_bounds("project", "dependencies").get("httpx")
+    bound = lower_bounds("project", "dependencies").get("httpx")
     assert bound is not None, "httpx has no `>=` lower bound, so the floor is unpinned"
     assert bound >= (0, 28), f"httpx lower bound {bound} is below (0, 28)"
 
 
 def test_httpx_is_declared_once() -> None:
-    runtime = _names("project", "dependencies")
-    test = _names("dependency-groups", "test")
+    runtime = names("project", "dependencies")
+    test = names("dependency-groups", "test")
 
     assert "httpx" in runtime, sorted(runtime)
     assert "httpx" not in test, f"the test group still lists httpx: {sorted(test)}"
 
 
-def _dotted(node: ast.expr) -> str:
+def dotted(node: ast.expr) -> str:
     if isinstance(node, ast.Attribute):
-        return f"{_dotted(node.value)}.{node.attr}"
+        return f"{dotted(node.value)}.{node.attr}"
     return node.id if isinstance(node, ast.Name) else ""
 
 
@@ -81,13 +81,13 @@ def test_the_shared_client_does_not_follow_redirects() -> None:
     calls = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and _dotted(node.func) == "httpx.AsyncClient"
+        if isinstance(node, ast.Call) and dotted(node.func) == "httpx.AsyncClient"
     ]
     assert calls, f"{HTTP_MODULE} constructs no httpx.AsyncClient"
 
     for call in calls:
         passed = [keyword.value for keyword in call.keywords if keyword.arg == "follow_redirects"]
-        assert len(passed) == 1, f"{_dotted(call.func)} must pass follow_redirects explicitly"
+        assert len(passed) == 1, f"{dotted(call.func)} must pass follow_redirects explicitly"
         assert isinstance(passed[0], ast.Constant) and passed[0].value is False, (
             f"follow_redirects must be the literal False, got {ast.unparse(passed[0])}"
         )
@@ -105,7 +105,7 @@ def test_the_body_reader_defaults_to_the_size_cap() -> None:
 
 
 def test_ruff_has_no_per_file_ignores() -> None:
-    lint = _table("tool", "ruff", "lint")
+    lint = table("tool", "ruff", "lint")
 
     assert "per-file-ignores" not in lint, sorted(lint)
 

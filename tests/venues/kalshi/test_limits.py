@@ -117,3 +117,34 @@ def test_a_request_larger_than_the_whole_bucket_is_refused_not_awaited() -> None
         asyncio.run(budget.acquire(MARKET_ORDERBOOK))
     with pytest.raises(ValueError, match="1000"):
         asyncio.run(budget.acquire(MARKET_ORDERBOOKS, items=100))
+
+
+def test_a_half_refill_survives_a_cancelled_wait_and_accumulates() -> None:
+    clock = FakeClock()
+    budget = InProcessBudget(capacity_tokens_per_s=100, clock=clock)
+
+    async def run() -> None:
+        for _ in range(10):
+            await budget.acquire(MARKET_ORDERBOOK)
+        clock.advance(0.05)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(budget.acquire(MARKET_ORDERBOOK), timeout=HANG_BOUND_S)
+        clock.advance(0.05)
+        await budget.acquire(MARKET_ORDERBOOK)
+
+    asyncio.run(run())
+
+
+def test_a_monotonic_clock_that_steps_backwards_refills_nothing() -> None:
+    clock = FakeClock()
+    budget = InProcessBudget(capacity_tokens_per_s=100, clock=clock)
+
+    async def run() -> None:
+        for _ in range(10):
+            await budget.acquire(MARKET_ORDERBOOK)
+        clock.monotonic -= 5.0
+        budget.refill()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(budget.acquire(MARKET_ORDERBOOK), timeout=HANG_BOUND_S)
+
+    asyncio.run(run())

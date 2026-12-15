@@ -4,7 +4,7 @@ from typing import Self
 from pydantic import Field, model_validator
 
 from .enums import Tier
-from .quantity import StrictInt, _Frozen
+from .quantity import FrozenModel, StrictInt
 
 
 class GateOutcome(StrEnum):
@@ -22,15 +22,16 @@ class GateId(StrEnum):
 
 
 REQUIRED_GATES = (GateId.H1, GateId.H2, GateId.H3, GateId.H4, GateId.H5)
+AGGREGATE_NAMES = frozenset({"score", "total", "soft_total", "soft_score", "similarity"})
 
 
-class GateResult(_Frozen):
+class GateResult(FrozenModel):
     gate: GateId
     outcome: GateOutcome
     detail: str | None = None
 
 
-class MatchEvidence(_Frozen):
+class MatchEvidence(FrozenModel):
     a_version: str = Field(min_length=1)
     b_version: str = Field(min_length=1)
     scorer_version: str = Field(min_length=1)
@@ -41,26 +42,14 @@ class MatchEvidence(_Frozen):
     claim_hash_b: str = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _all_five_gates_exactly_once(self) -> Self:
+    def gates_and_soft_components_agree(self) -> Self:
         present = [result.gate.value for result in self.gates]
         if sorted(present) != sorted(gate.value for gate in REQUIRED_GATES):
             raise ValueError(f"evidence must carry H1..H5 exactly once, got {present}")
-        return self
-
-    @model_validator(mode="after")
-    def _auto_is_a_conjunction(self) -> Self:
-        if self.tier == Tier.AUTO:
-            offenders = [
-                result.gate.value for result in self.gates if result.outcome is not GateOutcome.PASS
-            ]
-            if offenders:
-                raise ValueError(f"tier=AUTO requires every gate PASS; not PASS: {offenders}")
-        return self
-
-    @model_validator(mode="after")
-    def _soft_components_stay_per_rule(self) -> Self:
-        aggregated = {"score", "total", "soft_total", "soft_score", "similarity"}
-        collapse = aggregated & {name.lower() for name in self.soft_components}
+        not_pass = [r.gate.value for r in self.gates if r.outcome is not GateOutcome.PASS]
+        if self.tier == Tier.AUTO and not_pass:
+            raise ValueError(f"tier=AUTO requires every gate PASS; not PASS: {not_pass}")
+        collapse = AGGREGATE_NAMES & {name.lower() for name in self.soft_components}
         if collapse:
             raise ValueError(f"soft components must be per rule, not one aggregate: {collapse}")
         return self

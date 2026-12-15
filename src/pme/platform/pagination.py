@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 
@@ -110,29 +110,20 @@ def advance(state: PaginationState, page: Page) -> NextQuery | Done | CursorStal
             f"{page.endpoint}: page query {page.canonical_query!r} does not match "
             f"walk query {state.canonical_query!r}"
         )
-
     if page.exhausted_reason is not None:
         return Done(state=state, exhausted_reason=page.exhausted_reason)
-
     fingerprint = page.fingerprint()
     pair = (page.cursor, fingerprint)
-    next_state = PaginationState(
-        endpoint=state.endpoint,
-        canonical_query=state.canonical_query,
-        seen_pairs=state.seen_pairs | {pair},
-        seen_ids=state.seen_ids | set(page.ids),
-        pages=state.pages + 1,
-    )
-
-    if pair in state.seen_pairs:
+    new_ids = set(page.ids)
+    seen_pairs = state.seen_pairs | {pair}
+    seen_ids = state.seen_ids | new_ids
+    next_state = replace(state, seen_pairs=seen_pairs, seen_ids=seen_ids, pages=state.pages + 1)
+    repeated = pair in state.seen_pairs
+    if repeated or (page.cursor is not None and not new_ids - state.seen_ids):
+        reason = "repeated_page" if repeated else "no_new_ids"
         return CursorStalled(
-            state=next_state, cursor=page.cursor, fingerprint=fingerprint, reason="repeated_page"
+            state=next_state, cursor=page.cursor, fingerprint=fingerprint, reason=reason
         )
-    if page.cursor is not None and not set(page.ids) - state.seen_ids:
-        return CursorStalled(
-            state=next_state, cursor=page.cursor, fingerprint=fingerprint, reason="no_new_ids"
-        )
-
     if not page.next_cursor:
         return Done(state=next_state, exhausted_reason=ExhaustedReason.CURSOR_EMPTY)
     return NextQuery(state=next_state, cursor=page.next_cursor)

@@ -16,6 +16,7 @@ from pme.contracts.enums import (
     Comparator,
     GroupRole,
     MarketStatus,
+    PipelineMode,
     QtyBasis,
     ReasonCode,
 )
@@ -24,7 +25,7 @@ from pme.contracts.records import TakerSide
 
 metadata = schema.metadata
 
-TWELVE_TABLES = {
+THIRTEEN_TABLES = {
     "venue_series",
     "venue_event",
     "market",
@@ -37,6 +38,7 @@ TWELVE_TABLES = {
     "resolution",
     "idempotency_key",
     "pipeline_check",
+    "ingest_checkpoint",
 }
 
 PARTITIONED_TABLES = ("raw_segment", "book_snapshot_index", "trade", "resolution")
@@ -52,6 +54,7 @@ ENUM_COLUMNS = (
     ("book_snapshot_index", "status", BookStatus),
     ("book_snapshot_index", "source", BookSource),
     ("trade", "qty_basis", QtyBasis),
+    ("pipeline_check", "mode", PipelineMode),
 )
 
 LITERAL_COLUMNS = (
@@ -61,7 +64,7 @@ LITERAL_COLUMNS = (
 )
 
 
-def _check_text(table_name: str, column: str) -> str:
+def check_text(table_name: str, column: str) -> str:
     table = metadata.tables[table_name]
     name = f"{table_name}_{column}_check"
     for constraint in table.constraints:
@@ -70,12 +73,13 @@ def _check_text(table_name: str, column: str) -> str:
     raise AssertionError(f"{table_name} has no CHECK named {name}")
 
 
-def _check_literals(table_name: str, column: str) -> set[str]:
-    return set(re.findall(r"'([^']*)'", _check_text(table_name, column)))
+def check_literals(table_name: str, column: str) -> set[str]:
+    return set(re.findall(r"'([^']*)'", check_text(table_name, column)))
 
 
-def _enum_values(enum: type) -> set[str]:
-    return {member.value for member in typing.cast("typing.Iterable[StrEnum]", enum)}
+def enum_values(enum: type) -> set[str]:
+    members = typing.cast("typing.Iterable[StrEnum]", enum)
+    return {member.value for member in members}
 
 
 def test_no_column_uses_a_float_or_decimal_type() -> None:
@@ -124,25 +128,25 @@ def test_metadata_declares_no_partition_child() -> None:
     assert [name for name in metadata.tables if schema.is_partition_child(name)] == []
 
 
-def test_metadata_declares_exactly_the_twelve_tables() -> None:
-    assert set(metadata.tables) == TWELVE_TABLES
+def test_metadata_declares_exactly_the_thirteen_tables() -> None:
+    assert set(metadata.tables) == THIRTEEN_TABLES
 
 
 @pytest.mark.parametrize(("table_name", "column", "enum"), ENUM_COLUMNS)
 def test_every_enum_check_matches_its_enum(table_name: str, column: str, enum: type) -> None:
-    assert _check_literals(table_name, column) == _enum_values(enum)
+    assert check_literals(table_name, column) == enum_values(enum)
 
 
 @pytest.mark.parametrize(("table_name", "column", "alias"), LITERAL_COLUMNS)
 def test_every_literal_check_matches_the_contract(
     table_name: str, column: str, alias: object
 ) -> None:
-    assert _check_literals(table_name, column) == set(typing.get_args(alias))
+    assert check_literals(table_name, column) == set(typing.get_args(alias))
 
 
 def test_a_nullable_enum_column_still_has_its_check() -> None:
     assert metadata.tables["book_head"].c.reason.nullable is True
-    assert _check_literals("book_head", "reason") == _enum_values(ReasonCode)
+    assert check_literals("book_head", "reason") == enum_values(ReasonCode)
 
 
 def test_every_index_is_declared_and_uniquely_named() -> None:
@@ -218,7 +222,7 @@ def test_market_version_exclusion_constraint_is_registered() -> None:
 
 
 def test_market_version_valid_range_is_half_open() -> None:
-    text = _check_text("market_version", "valid_half_open")
+    text = check_text("market_version", "valid_half_open")
     assert "lower_inc(valid)" in text
     assert "NOT upper_inc(valid)" in text
 
@@ -231,7 +235,76 @@ def test_is_partition_child_is_the_partitions_function() -> None:
     assert schema.is_partition_child is partitions.is_partition_child
 
 
-def _check(table_name: str, name: str) -> sa.CheckConstraint:
+def test_pipeline_check_keys_on_observed_at_ms_with_a_recent_index() -> None:
+    table = metadata.tables["pipeline_check"]
+    uniques = [
+        constraint
+        for constraint in table.constraints
+        if isinstance(constraint, sa.UniqueConstraint)
+    ]
+    assert [str(constraint.name) for constraint in uniques] == [
+        "uq_pipeline_check_check_name_partition_key_observed_at_ms"
+    ]
+    assert [column.name for column in uniques[0].columns] == [
+        "check_name",
+        "partition_key",
+        "observed_at_ms",
+    ]
+    (index,) = table.indexes
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    assert str(sa.schema.CreateIndex(index).compile(dialect=dialect)) == (
+        "CREATE INDEX ix_pipeline_check_check_name_observed_at_ms"
+        " ON pipeline_check (check_name, observed_at_ms DESC)"
+    )
+
+
+def test_pipeline_check_requires_observed_at_ms_and_defaults_mode_to_live() -> None:
+    table = metadata.tables["pipeline_check"]
+
+    observed_at_ms = table.c.observed_at_ms
+    assert isinstance(observed_at_ms.type, sa.BigInteger)
+    assert observed_at_ms.nullable is False
+
+    mode = table.c.mode
+    assert isinstance(mode.type, sa.Text)
+    assert mode.nullable is False
+    assert isinstance(mode.server_default, sa.DefaultClause)
+    assert str(mode.server_default.arg) == "'LIVE'"
+
+
+def test_ingest_checkpoint_keys_on_venue_endpoint_and_query() -> None:
+    table = metadata.tables["ingest_checkpoint"]
+    assert [column.name for column in table.columns] == [
+        "venue",
+        "endpoint",
+        "canonical_query",
+        "cursor",
+        "last_fingerprint",
+        "pages",
+        "updated_at_ms",
+        "completed_at_ms",
+    ]
+    primary_key = table.primary_key
+    assert str(primary_key.name) == "pk_ingest_checkpoint"
+    assert [column.name for column in primary_key.columns] == [
+        "venue",
+        "endpoint",
+        "canonical_query",
+    ]
+    assert table.c.cursor.nullable is True
+    assert table.c.last_fingerprint.nullable is True
+    assert table.c.completed_at_ms.nullable is True
+    assert table.c.updated_at_ms.nullable is False
+    assert table.c.pages.nullable is False
+    assert isinstance(table.c.pages.server_default, sa.DefaultClause)
+    assert str(table.c.pages.server_default.arg) == "0"
+    assert table.indexes == set()
+    for column in ("pages", "updated_at_ms", "completed_at_ms"):
+        constraint = check("ingest_checkpoint", f"ingest_checkpoint_{column}_check")
+        assert str(constraint.sqltext) == f"{column} >= 0"
+
+
+def check(table_name: str, name: str) -> sa.CheckConstraint:
     table = metadata.tables[table_name]
     for constraint in table.constraints:
         if isinstance(constraint, sa.CheckConstraint) and constraint.name == name:
@@ -243,14 +316,14 @@ def _check(table_name: str, name: str) -> sa.CheckConstraint:
 
 
 def test_the_book_digest_check_exists_with_the_name_the_revision_uses() -> None:
-    constraint = _check("book_snapshot_index", "book_snapshot_index_sha256_check")
+    constraint = check("book_snapshot_index", "book_snapshot_index_sha256_check")
 
     assert str(constraint.sqltext) == "sha256 ~ '^[0-9a-f]{64}$'"
 
 
 def test_the_book_digest_check_matches_the_raw_segment_one() -> None:
-    raw = _check("raw_segment", "raw_segment_sha256_check")
-    book = _check("book_snapshot_index", "book_snapshot_index_sha256_check")
+    raw = check("raw_segment", "raw_segment_sha256_check")
+    book = check("book_snapshot_index", "book_snapshot_index_sha256_check")
 
     assert str(book.sqltext) == str(raw.sqltext)
 
@@ -273,6 +346,6 @@ def test_book_head_age_basis_defaults_to_venue_in_the_schema() -> None:
 
 
 def test_the_age_basis_check_still_allows_both_bases() -> None:
-    literals = _check_literals("book_head", "age_basis")
+    literals = check_literals("book_head", "age_basis")
 
     assert literals == {"VENUE", "RECEIVE"}

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from datetime import date, timedelta
 from typing import Any
 
@@ -29,7 +27,7 @@ def conn(scratch_db: Any) -> Any:
         yield connection
 
 
-def _segment(**overrides: Any) -> dict[str, Any]:
+def segment(**overrides: Any) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "venue": "kalshi",
         "channel": "orderbook_delta",
@@ -45,7 +43,7 @@ def _segment(**overrides: Any) -> dict[str, Any]:
     return kwargs
 
 
-def _rows_for(
+def rows_for(
     conn: psycopg.Connection[Any], dt: date, *, venue: str, sha256: str | None = None
 ) -> list[tuple[Any, ...]]:
     rows = conn.execute(
@@ -67,13 +65,13 @@ def test_the_child_for_today_exists_after_maintenance(conn: psycopg.Connection[A
 def test_two_identical_inserts_leave_one_row_and_the_first_values(
     conn: psycopg.Connection[Any],
 ) -> None:
-    first = _segment(venue="dup", sha256=SHA_A, byte_size=1024, row_count=10)
+    first = segment(venue="dup", sha256=SHA_A, byte_size=1024, row_count=10)
     assert insert_segment(conn, **first) is True
 
-    second = _segment(venue="dup", sha256=SHA_A, byte_size=4096, row_count=99)
+    second = segment(venue="dup", sha256=SHA_A, byte_size=4096, row_count=99)
     assert insert_segment(conn, **second) is False
 
-    rows = _rows_for(conn, first["dt"], venue="dup", sha256=SHA_A)
+    rows = rows_for(conn, first["dt"], venue="dup", sha256=SHA_A)
     assert len(rows) == 1
     object_key, byte_size, row_count, _, _ = rows[0]
     assert object_key == first["object_key"]
@@ -81,8 +79,8 @@ def test_two_identical_inserts_leave_one_row_and_the_first_values(
 
 
 def test_timestamps_round_trip_including_absent_ones(conn: psycopg.Connection[Any]) -> None:
-    with_times = _segment(venue="times", sha256=SHA_A)
-    without_times = _segment(
+    with_times = segment(venue="times", sha256=SHA_A)
+    without_times = segment(
         venue="times", sha256=SHA_B, first_ts_ms=None, last_ts_ms=None, row_count=0
     )
     assert insert_segment(conn, **with_times) is True
@@ -113,7 +111,7 @@ def test_timestamps_round_trip_including_absent_ones(conn: psycopg.Connection[An
 
 def test_a_dt_with_no_child_raises_and_writes_nothing(conn: psycopg.Connection[Any]) -> None:
     child = child_name("raw_segment", partition_start("raw_segment", NO_CHILD_DT))
-    payload = _segment(venue="nochild", sha256=SHA_A, dt=NO_CHILD_DT)
+    payload = segment(venue="nochild", sha256=SHA_A, dt=NO_CHILD_DT)
 
     with pytest.raises(MissingPartitionError) as raised:
         insert_segment(conn, **payload)
@@ -122,7 +120,7 @@ def test_a_dt_with_no_child_raises_and_writes_nothing(conn: psycopg.Connection[A
     assert child in message
     assert "python -m pme.store.partitions" in message
     assert NO_CHILD_DT.isoformat() in message
-    assert _rows_for(conn, NO_CHILD_DT, venue="nochild") == []
+    assert rows_for(conn, NO_CHILD_DT, venue="nochild") == []
     assert conn.execute("SELECT 1").fetchone() == (1,)
 
 
@@ -136,8 +134,8 @@ def test_segment_for_is_none_across_a_missing_child(conn: psycopg.Connection[Any
 def test_segments_in_window_is_half_open(conn: psycopg.Connection[Any]) -> None:
     today = date.today()
     start = partition_start("raw_segment", today)
-    inside = _segment(venue="window", sha256=SHA_A, dt=start)
-    on_end = _segment(venue="window", sha256=SHA_B, dt=start + timedelta(days=1))
+    inside = segment(venue="window", sha256=SHA_A, dt=start)
+    on_end = segment(venue="window", sha256=SHA_B, dt=start + timedelta(days=1))
     assert insert_segment(conn, **inside) is True
     assert insert_segment(conn, **on_end) is True
 
@@ -153,7 +151,7 @@ def test_segments_in_window_is_half_open(conn: psycopg.Connection[Any]) -> None:
 def test_a_bad_sha256_is_refused_by_the_check_constraint(
     conn: psycopg.Connection[Any],
 ) -> None:
-    payload = _segment(venue="badsha", sha256="NOT-A-SHA256")
+    payload = segment(venue="badsha", sha256="NOT-A-SHA256")
     with pytest.raises(psycopg.errors.CheckViolation):
         insert_segment(conn, **payload)
-    assert _rows_for(conn, payload["dt"], venue="badsha") == []
+    assert rows_for(conn, payload["dt"], venue="badsha") == []

@@ -21,6 +21,7 @@ from pme.venues.polymarket.client import (
     classify_status,
     decode_envelope,
     route_label,
+    wire_query,
 )
 from pme.venues.polymarket.limits import (
     CLOB_BOOK,
@@ -454,6 +455,37 @@ def test_a_repeatable_query_parameter_keeps_its_order() -> None:
     assert seen[0].url.params.get_list("token_id") == ["aaa", "bbb"]
 
 
+def test_wire_query_reads_a_mapping_and_a_sequence_and_drops_a_null() -> None:
+    assert wire_query(GAMMA_MARKETS, {"limit": 5000, "cursor": None, "closed": "true"}) == (
+        ("limit", "100"),
+        ("closed", "true"),
+    )
+    assert wire_query(GAMMA_MARKETS, (("token_id", "aaa"), ("token_id", "bbb"))) == (
+        ("token_id", "aaa"),
+        ("token_id", "bbb"),
+    )
+    assert wire_query(GAMMA_MARKETS, []) == ()
+    assert wire_query(GAMMA_MARKETS, {}) == ()
+    assert wire_query(GAMMA_MARKETS, {"ids": ["a", "b"], "limit": 3}) == (
+        ("ids", "a"),
+        ("ids", "b"),
+        ("limit", "3"),
+    )
+
+
+@pytest.mark.parametrize("value", ["many", True, 1.5, ["1"]])
+def test_wire_query_refuses_a_limit_that_is_not_an_integer(value: object) -> None:
+    with pytest.raises(ValueError, match="limit must be an integer"):
+        wire_query(GAMMA_MARKETS, {"limit": value})  # type: ignore[dict-item]
+
+
+def test_wire_query_refuses_a_non_positive_limit_and_clamps_a_large_one() -> None:
+    with pytest.raises(ValueError, match="a page size of 0 is not positive"):
+        wire_query(GAMMA_MARKETS, {"limit": 0})
+
+    assert wire_query(GAMMA_MARKETS, {"limit": 250}) == (("limit", "100"),)
+
+
 def test_a_mapping_query_drops_a_null_and_clamps_the_page_size() -> None:
     _result, _budget, clamped, _sleeps = fetch(ok, GAMMA_MARKETS, query={"limit": 5000})
     assert clamped[0].url.params["limit"] == "100"
@@ -505,3 +537,30 @@ def test_the_client_does_not_own_the_process_wide_pool() -> None:
 def test_the_venue_rate_limit_counter_exists_for_the_alert() -> None:
     assert http_429_total.labels(venue="polymarket") is not None
     assert http_request_duration_ms.labels(route="polymarket:clob:/book", method="GET") is not None
+
+
+def test_a_zero_max_bytes_is_refused_before_any_request() -> None:
+    budget = RecordingBudget()
+
+    with pytest.raises(ValueError) as caught:
+        PolymarketClient(BASE_URL, budget, FakeClock(), max_bytes=0, sleep=Sleeps())
+
+    assert str(caught.value) == "max_bytes must be positive"
+    assert budget.charges == []
+
+
+@pytest.mark.parametrize("max_bytes", [-1, -10_000])
+def test_a_negative_max_bytes_is_refused_with_the_same_value_error(max_bytes: int) -> None:
+    budget = RecordingBudget()
+
+    with pytest.raises(ValueError) as caught:
+        PolymarketClient(BASE_URL, budget, FakeClock(), max_bytes=max_bytes, sleep=Sleeps())
+
+    assert str(caught.value) == "max_bytes must be positive"
+    assert budget.charges == []
+
+
+def test_a_one_byte_max_bytes_is_the_smallest_accepted_cap() -> None:
+    client = PolymarketClient(BASE_URL, RecordingBudget(), FakeClock(), max_bytes=1, sleep=Sleeps())
+
+    assert isinstance(client, PolymarketClient)

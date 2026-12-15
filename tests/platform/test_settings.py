@@ -93,6 +93,32 @@ def test_out_of_range_value_fails_at_import(tmp_path: pathlib.Path, key: str, va
     assert "ValidationError" in result.stderr, result.stderr
 
 
+@pytest.mark.parametrize("value", ["0", "1"])
+def test_a_rest_lane_below_two_tokens_per_s_fails_at_import(
+    tmp_path: pathlib.Path, value: str
+) -> None:
+    result = run_child(child_env(KALSHI_TIER_TOKENS_PER_S_REST=value), IMPORT_CODE, tmp_path)
+
+    assert result.returncode != 0, (
+        f"KALSHI_TIER_TOKENS_PER_S_REST={value} imported: {result.stdout}"
+    )
+    assert "kalshi_tier_tokens_per_s_rest" in result.stderr, result.stderr
+    assert "ValidationError" in result.stderr, result.stderr
+
+
+def test_a_rest_lane_of_two_tokens_per_s_imports(tmp_path: pathlib.Path) -> None:
+    env = child_env(
+        KALSHI_TIER_TOKENS_PER_S="200",
+        KALSHI_TIER_TOKENS_PER_S_CAPTURE="120",
+        KALSHI_TIER_TOKENS_PER_S_REST="2",
+        KALSHI_TIER_TOKENS_PER_S_BACKFILL="40",
+    )
+
+    result = run_child(env, IMPORT_CODE, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_a_rejected_secret_never_reaches_stderr(tmp_path: pathlib.Path) -> None:
     secret = "SUPERSECRETVALUE-DO-NOT-LOG"
     env = child_env(API_STATIC_TOKEN=secret, LADDER_CLIP_BASIS="nonsense")

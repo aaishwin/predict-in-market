@@ -13,12 +13,12 @@ from pme.contracts.quantity import Refusal
 from pme.contracts.records import FeeSpec, Resolution
 from pme.contracts.scalars import (
     _HALF_MICRO,
-    _MAX_ADJUSTED_EXPONENT,
-    _read_decimal,
+    MAX_ADJUSTED_EXPONENT,
     parse_count_micros,
     parse_fixed,
     parse_price_micros,
     parse_venue_float,
+    read_decimal,
 )
 
 CLOCK_CEILING_S = 0.5
@@ -49,19 +49,19 @@ ABSURD_ZERO_TEXTS = [
 TOO_LARGE_NONZERO = ["1E+16", "1e999998", "1E+100", "-1E+16"]
 
 
-def _fee(**overrides: object) -> FeeSpec:
+def fee(**overrides: object) -> FeeSpec:
     return FeeSpec(**{**FEE_FIELDS, **overrides})  # type: ignore[arg-type]
 
 
-def _old_read_decimal_refuses(text: str) -> bool:
-    return Decimal(text.strip()).adjusted() > _MAX_ADJUSTED_EXPONENT
+def old_read_decimal_refuses(text: str) -> bool:
+    return Decimal(text.strip()).adjusted() > MAX_ADJUSTED_EXPONENT
 
 
-def _old_fee_bound_refuses(value: Decimal) -> bool:
-    return value.adjusted() > _MAX_ADJUSTED_EXPONENT
+def old_fee_bound_refuses(value: Decimal) -> bool:
+    return value.adjusted() > MAX_ADJUSTED_EXPONENT
 
 
-def _old_read_decimal(text: str) -> object:
+def old_read_decimal(text: str) -> object:
     stripped = text.strip() if isinstance(text, str) else ""
     if not stripped:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail="blank numeric string")
@@ -71,22 +71,22 @@ def _old_read_decimal(text: str) -> object:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"not a decimal: {stripped!r}")
     if not value.is_finite():
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"non-finite: {stripped!r}")
-    if value.adjusted() > _MAX_ADJUSTED_EXPONENT:
+    if value.adjusted() > MAX_ADJUSTED_EXPONENT:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail="magnitude out of range")
     return value
 
 
-def _old_fee_decimal_is_bounded(value: Decimal) -> Decimal:
+def old_fee_decimal_is_bounded(value: Decimal) -> Decimal:
     if not value.is_finite():
         raise ValueError("fee rate and exponent must be finite")
-    if value.adjusted() > _MAX_ADJUSTED_EXPONENT:
+    if value.adjusted() > MAX_ADJUSTED_EXPONENT:
         raise ValueError("fee value magnitude is out of range")
     return value
 
 
 @pytest.mark.parametrize("text", ZERO_TEXTS)
 def test_a_zero_written_with_any_exponent_is_read_as_zero(text: str) -> None:
-    value = _read_decimal(text)
+    value = read_decimal(text)
 
     assert not isinstance(value, Refusal), value
     assert value == 0
@@ -116,7 +116,7 @@ def test_a_padded_zero_parses_to_exactly_int_zero(
 
 @pytest.mark.parametrize("text", ZERO_TEXTS)
 def test_a_padded_zero_rate_builds_a_zero_fee(text: str) -> None:
-    rate = _fee(rate=text).rate
+    rate = fee(rate=text).rate
 
     assert rate == 0
     assert rate.as_tuple().sign == 0 or rate == 0
@@ -124,7 +124,7 @@ def test_a_padded_zero_rate_builds_a_zero_fee(text: str) -> None:
 
 @pytest.mark.parametrize("text", ["0E+20", "0", "0.0"])
 def test_a_padded_zero_exponent_builds_a_zero_exponent(text: str) -> None:
-    assert _fee(exponent=text).exponent == 0
+    assert fee(exponent=text).exponent == 0
 
 
 @pytest.mark.parametrize("text", ["0", "0.0", "0E+20", "0E+999998", "-0E+20", "0E-999999"])
@@ -147,20 +147,20 @@ def test_zero_as_a_python_int_is_still_a_zero_price() -> None:
 
 
 def test_read_decimal_takes_text_only_and_refuses_a_python_int() -> None:
-    result = _read_decimal(0)  # type: ignore[arg-type]
+    result = read_decimal(0)  # type: ignore[arg-type]
 
     assert isinstance(result, Refusal)
-    assert _fee(rate=0).rate == 0
+    assert fee(rate=0).rate == 0
 
 
 @pytest.mark.parametrize("text", ABSURD_ZERO_TEXTS)
 def test_no_absurd_zero_raises_or_stalls_in_any_parser(text: str) -> None:
     calls: list[tuple[str, Callable[[], object]]] = [
-        ("_read_decimal", lambda: _read_decimal(text)),
+        ("read_decimal", lambda: read_decimal(text)),
         *[(name, (lambda p=parse: p(text))) for name, parse in PARSERS],
         ("parse_venue_float", lambda: parse_venue_float(text)),
-        ("FeeSpec.rate", lambda: _fee(rate=text).rate),
-        ("FeeSpec.exponent", lambda: _fee(exponent=text).exponent),
+        ("FeeSpec.rate", lambda: fee(rate=text).rate),
+        ("FeeSpec.exponent", lambda: fee(exponent=text).exponent),
     ]
 
     for name, call in calls:
@@ -213,7 +213,7 @@ def test_no_spelling_of_zero_can_raise_through_any_parser() -> None:
 
 @pytest.mark.parametrize("text", ABSURD_ZERO_TEXTS)
 def test_an_absurd_zero_rate_survives_the_clip_multiplication(text: str) -> None:
-    rate = _fee(rate=text).rate
+    rate = fee(rate=text).rate
 
     product = rate * Decimal(100) * Decimal(1_000_000)
 
@@ -223,7 +223,7 @@ def test_an_absurd_zero_rate_survives_the_clip_multiplication(text: str) -> None
 
 @pytest.mark.parametrize("text", ["0E+999999", "0E+1000000", "0E-999998"])
 def test_an_absurd_zero_survives_repeated_scaling(text: str) -> None:
-    rate = _fee(rate=text).rate
+    rate = fee(rate=text).rate
 
     for _ in range(5):
         rate = rate * Decimal(1_000_000)
@@ -233,12 +233,12 @@ def test_an_absurd_zero_survives_repeated_scaling(text: str) -> None:
 
 
 def test_the_bound_is_still_fifteen() -> None:
-    assert _MAX_ADJUSTED_EXPONENT == 15
+    assert MAX_ADJUSTED_EXPONENT == 15
 
 
 @pytest.mark.parametrize("text", TOO_LARGE_NONZERO)
 def test_a_non_zero_magnitude_above_the_bound_is_still_refused(text: str) -> None:
-    result = _read_decimal(text)
+    result = read_decimal(text)
 
     assert isinstance(result, Refusal), result
     assert result.reason is ReasonCode.TICK_OFF_GRID
@@ -254,9 +254,9 @@ def test_a_non_zero_magnitude_is_still_refused_by_every_parser(text: str) -> Non
 @pytest.mark.parametrize("text", TOO_LARGE_NONZERO)
 def test_a_non_zero_magnitude_is_still_refused_by_the_fee_spec(text: str) -> None:
     with pytest.raises(ValidationError):
-        _fee(rate=text)
+        fee(rate=text)
     with pytest.raises(ValidationError):
-        _fee(exponent=text)
+        fee(exponent=text)
 
 
 @pytest.mark.parametrize("value", ["1E+16", "1e999998", Decimal("1E+100")])
@@ -266,8 +266,8 @@ def test_a_non_zero_magnitude_is_still_refused_by_parse_venue_float(value: objec
 
 
 def test_the_bound_is_inclusive_on_the_accepting_side() -> None:
-    assert not isinstance(_read_decimal("1E+15"), Refusal)
-    assert isinstance(_read_decimal("1E+16"), Refusal)
+    assert not isinstance(read_decimal("1E+15"), Refusal)
+    assert isinstance(read_decimal("1E+16"), Refusal)
     assert parse_venue_float(Decimal("1E+15")) == 10**21
 
 
@@ -275,7 +275,7 @@ def test_the_bound_is_inclusive_on_the_accepting_side() -> None:
 def test_a_positive_negative_exponent_is_refused_below_half_a_micro_not_for_magnitude(
     text: str,
 ) -> None:
-    assert not isinstance(_read_decimal(text), Refusal)
+    assert not isinstance(read_decimal(text), Refusal)
 
     price = parse_price_micros(text)
     assert isinstance(price, Refusal)
@@ -288,7 +288,7 @@ def test_a_positive_negative_exponent_is_refused_below_half_a_micro_not_for_magn
 
 
 def test_a_negative_value_with_a_negative_exponent_is_outside_the_price_domain() -> None:
-    assert not isinstance(_read_decimal("-1e-999998"), Refusal)
+    assert not isinstance(read_decimal("-1e-999998"), Refusal)
 
     price = parse_price_micros("-1e-999998")
     assert isinstance(price, Refusal)
@@ -304,28 +304,28 @@ def test_parse_venue_float_still_rounds_zero_to_zero(value: object, expected: in
 
 
 def test_parse_venue_float_now_takes_a_padded_zero_it_used_to_reject() -> None:
-    assert _old_fee_bound_refuses(Decimal("0E+20")) is True
+    assert old_fee_bound_refuses(Decimal("0E+20")) is True
     assert parse_venue_float(Decimal("0E+20")) == 0
     assert parse_venue_float("0E+20") == 0
 
 
 def test_the_pre_fix_bound_would_have_refused_the_zero_that_now_builds() -> None:
-    assert _old_read_decimal_refuses("0E+20") is True
-    assert _old_fee_bound_refuses(Decimal("0E+20")) is True
+    assert old_read_decimal_refuses("0E+20") is True
+    assert old_fee_bound_refuses(Decimal("0E+20")) is True
 
-    assert isinstance(_old_read_decimal("0E+20"), Refusal)
+    assert isinstance(old_read_decimal("0E+20"), Refusal)
     with pytest.raises(ValueError, match="out of range"):
-        _old_fee_decimal_is_bounded(Decimal("0E+20"))
+        old_fee_decimal_is_bounded(Decimal("0E+20"))
 
-    assert not isinstance(_read_decimal("0E+20"), Refusal)
-    assert _fee(rate=Decimal("0E+20")).rate == 0
+    assert not isinstance(read_decimal("0E+20"), Refusal)
+    assert fee(rate=Decimal("0E+20")).rate == 0
 
 
 CONTRACTS_SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "pme" / "contracts"
-_ZERO_GUARD = "if value and value.adjusted() > _MAX_ADJUSTED_EXPONENT:"
+_ZERO_GUARD = "if value and value.adjusted() > MAX_ADJUSTED_EXPONENT:"
 
 
-def _module_without_the_zero_guard(name: str, filename: str) -> types.ModuleType:
+def module_without_the_zero_guard(name: str, filename: str) -> types.ModuleType:
     source = (CONTRACTS_SRC / filename).read_text()
     assert source.count(_ZERO_GUARD) == 1, f"{filename} no longer carries the zero guard"
 
@@ -337,8 +337,8 @@ def _module_without_the_zero_guard(name: str, filename: str) -> types.ModuleType
 
 
 def test_the_zero_guard_is_what_keeps_the_padded_zero_accepted() -> None:
-    namespace = _module_without_the_zero_guard("scalars", "scalars.py").__dict__
-    read_decimal = namespace["_read_decimal"]
+    namespace = module_without_the_zero_guard("scalars", "scalars.py").__dict__
+    read_decimal = namespace["read_decimal"]
     price = namespace["parse_price_micros"]
 
     for text in ["0E+20", "0E+999998", "-0E+999999"]:
@@ -350,7 +350,7 @@ def test_the_zero_guard_is_what_keeps_the_padded_zero_accepted() -> None:
 
 
 def test_the_fee_site_mutant_refuses_the_rate_the_fixed_code_accepts() -> None:
-    mutant_fee = _module_without_the_zero_guard("records", "records.py").__dict__["FeeSpec"]
+    mutant_fee = module_without_the_zero_guard("records", "records.py").__dict__["FeeSpec"]
 
     with pytest.raises(ValidationError):
         mutant_fee(**{**FEE_FIELDS, "rate": Decimal("0E+20")})
@@ -377,7 +377,7 @@ def test_the_only_inputs_the_fix_changed_are_the_padded_zeros() -> None:
     changed = [
         text
         for text in sweep
-        if isinstance(_old_read_decimal(text), Refusal) != isinstance(_read_decimal(text), Refusal)
+        if isinstance(old_read_decimal(text), Refusal) != isinstance(read_decimal(text), Refusal)
     ]
 
     assert changed, "the replay is not exercising the fix at all"
@@ -387,18 +387,18 @@ def test_the_only_inputs_the_fix_changed_are_the_padded_zeros() -> None:
 
 def test_the_replayed_old_bound_still_refuses_what_the_new_one_refuses() -> None:
     for text in TOO_LARGE_NONZERO:
-        assert _old_read_decimal_refuses(text) is True
-        assert isinstance(_read_decimal(text), Refusal), text
-        assert isinstance(_old_read_decimal(text), Refusal), text
+        assert old_read_decimal_refuses(text) is True
+        assert isinstance(read_decimal(text), Refusal), text
+        assert isinstance(old_read_decimal(text), Refusal), text
 
     for text in ["0.07", "1E+15", "1E-16", "1000000"]:
-        assert _old_read_decimal(text) == _read_decimal(text), text
+        assert old_read_decimal(text) == read_decimal(text), text
 
 
 @pytest.mark.parametrize("raw", ["NaN", "sNaN", "-Infinity", "Infinity"])
 def test_pydantic_refuses_a_non_finite_fee_before_the_magnitude_validator(raw: str) -> None:
     with pytest.raises(ValidationError) as caught:
-        _fee(rate=raw)
+        fee(rate=raw)
 
     assert caught.value.errors()[0]["type"] == "finite_number"
     assert "must be finite" not in str(caught.value)
@@ -406,7 +406,7 @@ def test_pydantic_refuses_a_non_finite_fee_before_the_magnitude_validator(raw: s
 
 def test_the_finite_branch_is_reachable_only_by_calling_the_validator_directly() -> None:
     with pytest.raises(ValueError, match="must be finite"):
-        FeeSpec._fee_decimal_is_bounded(Decimal("NaN"))
+        FeeSpec.fee_decimal_is_bounded(Decimal("NaN"))
 
 
 @pytest.mark.parametrize("text", ["0E+20", "0E+999999", "0E-999999", "-0E+20", "0E+0"])

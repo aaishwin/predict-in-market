@@ -7,7 +7,7 @@ from pme.contracts.enums import ReasonCode
 from pme.contracts.quantity import Refusal
 from pme.contracts.scalars import (
     _HALF_MICRO,
-    _MAX_ADJUSTED_EXPONENT,
+    MAX_ADJUSTED_EXPONENT,
     parse_count_micros,
     parse_fixed,
     parse_price_micros,
@@ -18,7 +18,7 @@ COUNT = 100
 PRICE = 1_000_000
 
 
-def _read_decimal_before_fix(text: str) -> Decimal | Refusal:
+def read_decimal_before_fix(text: str) -> Decimal | Refusal:
     stripped = text.strip() if isinstance(text, str) else ""
     if not stripped:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail="blank numeric string")
@@ -28,15 +28,15 @@ def _read_decimal_before_fix(text: str) -> Decimal | Refusal:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"not a decimal: {stripped!r}")
     if not value.is_finite():
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail=f"non-finite decimal: {stripped!r}")
-    if value.adjusted() > _MAX_ADJUSTED_EXPONENT:
+    if value.adjusted() > MAX_ADJUSTED_EXPONENT:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail="magnitude")
     return value
 
 
-def _parse_fixed_before_fix(text: str, quantum: int) -> int | Refusal:
+def parse_fixed_before_fix(text: str, quantum: int) -> int | Refusal:
     if quantum <= 0:
         raise ValueError(f"quantum must be positive, got {quantum}")
-    value = _read_decimal_before_fix(text)
+    value = read_decimal_before_fix(text)
     if isinstance(value, Refusal):
         return value
     scaled = value * quantum
@@ -45,13 +45,13 @@ def _parse_fixed_before_fix(text: str, quantum: int) -> int | Refusal:
     return int(scaled)
 
 
-def _parse_count_before_fix(text: str, *, signed: bool = False) -> int | Refusal:
-    value = _read_decimal_before_fix(text)
+def parse_count_before_fix(text: str, *, signed: bool = False) -> int | Refusal:
+    value = read_decimal_before_fix(text)
     if isinstance(value, Refusal):
         return value
     if value < 0 and not signed:
         return Refusal(reason=ReasonCode.TICK_OFF_GRID, detail="negative")
-    return _parse_fixed_before_fix(text, COUNT)
+    return parse_fixed_before_fix(text, COUNT)
 
 
 UNDERFLOW = [
@@ -70,7 +70,7 @@ def test_the_scaled_value_really_underflows_to_zero(quantum: int, text: str) -> 
 
 @pytest.mark.parametrize(("quantum", "text"), UNDERFLOW)
 def test_the_pre_fix_body_returned_zero_for_that_input(quantum: int, text: str) -> None:
-    assert _parse_fixed_before_fix(text, quantum) == 0
+    assert parse_fixed_before_fix(text, quantum) == 0
     assert isinstance(parse_fixed(text, quantum), Refusal)
 
 
@@ -186,7 +186,7 @@ CORPUS = [
 ]
 
 
-def _scales_to_zero(text: str, quantum: int) -> bool:
+def scales_to_zero(text: str, quantum: int) -> bool:
     try:
         value = Decimal(text)
     except InvalidOperation:
@@ -203,7 +203,7 @@ def _scales_to_zero(text: str, quantum: int) -> bool:
 def test_nothing_that_parsed_before_is_refused_now(quantum: int) -> None:
     newly_refused: list[str] = []
     for text in CORPUS:
-        before = _parse_fixed_before_fix(text, quantum)
+        before = parse_fixed_before_fix(text, quantum)
         now = parse_fixed(text, quantum)
         if isinstance(before, int):
             if isinstance(now, int):
@@ -211,14 +211,14 @@ def test_nothing_that_parsed_before_is_refused_now(quantum: int) -> None:
             else:
                 newly_refused.append(text)
 
-    expected = [text for text in CORPUS if _scales_to_zero(text, quantum)]
+    expected = [text for text in CORPUS if scales_to_zero(text, quantum)]
     assert newly_refused == expected, newly_refused
 
 
 def test_the_only_inputs_that_became_accepted_are_numerically_zero() -> None:
     widened: list[str] = []
     for text in CORPUS:
-        if isinstance(_parse_fixed_before_fix(text, PRICE), Refusal) and isinstance(
+        if isinstance(parse_fixed_before_fix(text, PRICE), Refusal) and isinstance(
             parse_fixed(text, PRICE), int
         ):
             widened.append(text)

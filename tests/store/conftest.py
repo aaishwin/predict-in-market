@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import contextlib
 import os
 import re
@@ -49,23 +47,23 @@ class ScratchDatabase:
         )
 
 
-def _with_database(dsn: str, name: str) -> str:
+def with_database(dsn: str, name: str) -> str:
     parts = urlsplit(dsn)
     return urlunsplit(parts._replace(path=f"/{name}"))
 
 
-def _admin_connection(dsn: str) -> psycopg.Connection[Any]:
+def admin_connection(dsn: str) -> psycopg.Connection[Any]:
     return psycopg.connect(dsn, autocommit=True)
 
 
-def _create_database(base: str, name: str) -> None:
-    with _admin_connection(base) as conn:
+def create_database(base: str, name: str) -> None:
+    with admin_connection(base) as conn:
         # pi-lens-ignore: python-sql-injection
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
 
 
-def _drop_database(base: str, name: str) -> None:
-    with _admin_connection(base) as conn:
+def drop_database(base: str, name: str) -> None:
+    with admin_connection(base) as conn:
         conn.execute(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
             "WHERE datname = %s AND pid <> pg_backend_pid()",
@@ -75,7 +73,7 @@ def _drop_database(base: str, name: str) -> None:
         conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(name)))
 
 
-def _guard(base: str, name: str) -> None:
+def guard(base: str, name: str) -> None:
     host = urlsplit(base).hostname
     if host not in LOOPBACK_HOSTS:
         raise RuntimeError(
@@ -94,10 +92,10 @@ def _guard(base: str, name: str) -> None:
 def scratch_db() -> Iterator[ScratchDatabase]:
     base = os.environ.get(DSN_VARIABLE) or DEFAULT_DSN
     name = f"pme_test_{secrets.token_hex(4)}"
-    _guard(base, name)
+    guard(base, name)
 
-    database = ScratchDatabase(name=name, dsn=_with_database(base, name))
-    _create_database(base, name)
+    database = ScratchDatabase(name=name, dsn=with_database(base, name))
+    create_database(base, name)
     previous = os.environ.get(DSN_VARIABLE)
     os.environ[DSN_VARIABLE] = database.dsn
     try:
@@ -109,7 +107,7 @@ def scratch_db() -> Iterator[ScratchDatabase]:
             )
         yield database
     finally:
-        _drop_database(base, name)
+        drop_database(base, name)
         if previous is None:
             os.environ.pop(DSN_VARIABLE, None)
         else:

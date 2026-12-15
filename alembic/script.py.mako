@@ -25,7 +25,7 @@ def heading(upgrade_body, downgrade_body, extra):
     if "op." in text:
         third_party.append("from alembic import op")
     third_party.extend(line for line in (extra or "").splitlines() if line)
-    lines = ["from __future__ import annotations", "", "from collections.abc import Sequence"]
+    lines = ["from collections.abc import Sequence"]
     if third_party:
         lines += ["", *third_party]
     return "\n".join(lines) + "\n"

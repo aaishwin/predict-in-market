@@ -9,7 +9,7 @@ import pytest
 import structlog
 from pydantic import BaseModel, SecretStr
 
-from pme.platform.logging import _MAX_DEPTH, REDACTED, _hashable, _mask, configure_logging
+from pme.platform.logging import _MAX_DEPTH, REDACTED, configure_logging, hashable, mask
 
 SECRET = "raw-secret-value"
 
@@ -55,25 +55,25 @@ class Model(BaseModel):
     kept: str = "visible"
 
 
-def _mask_before_fix(value: Any) -> Any:
+def mask_before_fix(value: Any) -> Any:
     if hasattr(value, "get_secret_value"):
         return REDACTED
     if isinstance(value, MutableMapping):
-        return {key: _mask_before_key(key, item) for key, item in value.items()}
+        return {key: mask_before_key(key, item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return type(value)(_mask_before_fix(item) for item in value)
+        return type(value)(mask_before_fix(item) for item in value)
     return value
 
 
-def _mask_before_key(key: object, value: Any) -> Any:
+def mask_before_key(key: object, value: Any) -> Any:
     from pme.platform.logging import _SECRET_KEYS
 
     if str(key).lower().replace("_", "-") in _SECRET_KEYS:
         return REDACTED
-    return _mask_before_fix(value)
+    return mask_before_fix(value)
 
 
-def _outcome(fn: Any, value: Any) -> tuple[str, Any]:
+def outcome(fn: Any, value: Any) -> tuple[str, Any]:
     try:
         result = fn(value)
     except BaseException as exc:
@@ -81,7 +81,7 @@ def _outcome(fn: Any, value: Any) -> tuple[str, Any]:
     return ("returned", (type(result), result))
 
 
-def _lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+def lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     return [json.loads(line) for line in lines]
 
@@ -89,21 +89,21 @@ def _lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
 def test_a_mapping_proxy_is_redacted() -> None:
     headers = types.MappingProxyType({"authorization": f"Bearer {SECRET}", "x-real": "keep"})
 
-    masked = _mask(headers)
+    masked = mask(headers)
 
     assert masked == {"authorization": REDACTED, "x-real": "keep"}
     assert SECRET not in repr(masked)
 
 
 def test_a_custom_read_only_mapping_is_redacted() -> None:
-    masked = _mask(ReadOnlyMapping({"Private-Key": SECRET, "kept": "visible"}))
+    masked = mask(ReadOnlyMapping({"Private-Key": SECRET, "kept": "visible"}))
 
     assert masked == {"Private-Key": REDACTED, "kept": "visible"}
     assert SECRET not in repr(masked)
 
 
 def test_a_mapping_proxy_nested_inside_a_list_is_redacted() -> None:
-    masked = _mask([types.MappingProxyType({"api-key": SECRET})])
+    masked = mask([types.MappingProxyType({"api-key": SECRET})])
 
     assert masked == [{"api-key": REDACTED}]
     assert SECRET not in repr(masked)
@@ -121,16 +121,16 @@ def test_a_mapping_proxy_nested_inside_a_list_is_redacted() -> None:
     ],
 )
 def test_nothing_that_is_not_a_mapping_is_treated_as_one(value: Any) -> None:
-    masked = _mask(value)
+    masked = mask(value)
 
     assert masked is value, f"{type(value)} was rebuilt as {type(masked)}"
-    assert _outcome(_mask, value) == _outcome(_mask_before_fix, value)
+    assert outcome(mask, value) == outcome(mask_before_fix, value)
 
 
 def test_a_plain_dict_still_becomes_a_plain_dict() -> None:
     data = {"authorization": SECRET, "kept": [1, 2]}
 
-    masked = _mask(data)
+    masked = mask(data)
 
     assert type(masked) is dict
     assert masked == {"authorization": REDACTED, "kept": [1, 2]}
@@ -140,7 +140,7 @@ def test_a_plain_dict_still_becomes_a_plain_dict() -> None:
 def test_a_set_of_secretstr_is_redacted_and_keeps_its_type(factory: Any) -> None:
     value = factory({SecretStr(SECRET), "visible"})
 
-    masked = _mask(value)
+    masked = mask(value)
 
     assert type(masked) is factory, f"type changed: {factory} -> {type(masked)}"
     assert masked == factory({REDACTED, "visible"})
@@ -149,7 +149,7 @@ def test_a_set_of_secretstr_is_redacted_and_keeps_its_type(factory: Any) -> None
 
 @pytest.mark.parametrize("factory", [set, frozenset])
 def test_an_empty_set_keeps_its_type(factory: Any) -> None:
-    masked = _mask(factory())
+    masked = mask(factory())
 
     assert type(masked) is factory
     assert masked == factory()
@@ -159,9 +159,9 @@ def test_an_empty_set_keeps_its_type(factory: Any) -> None:
 def test_a_set_of_plain_strings_is_unchanged_because_redaction_is_key_based(factory: Any) -> None:
     value = factory({"authorization: Bearer " + SECRET, "visible"})
 
-    assert _mask(value) == value
-    assert _mask([*value]) == [*value]
-    assert _mask({"k": "authorization: Bearer " + SECRET}) == {
+    assert mask(value) == value
+    assert mask([*value]) == [*value]
+    assert mask({"k": "authorization: Bearer " + SECRET}) == {
         "k": "authorization: Bearer " + SECRET
     }
 
@@ -179,26 +179,26 @@ def test_a_set_of_plain_strings_is_unchanged_because_redaction_is_key_based(fact
 def test_a_not_rebuildable_container_falls_back_to_a_list(
     value: Any, expected: list[Any], before_raises: bool
 ) -> None:
-    masked = _mask(value)
+    masked = mask(value)
 
     assert masked == expected
     assert type(masked) is list, f"type changed: {type(value)} -> {type(masked)}"
     if before_raises:
         with pytest.raises(TypeError):
-            _mask_before_fix(value)
+            mask_before_fix(value)
     else:
-        assert _outcome(_mask_before_fix, value)[0] == "returned"
+        assert outcome(mask_before_fix, value)[0] == "returned"
 
 
 def test_a_plain_tuple_stays_a_tuple_and_an_empty_one_stays_empty() -> None:
-    assert _mask((1, SecretStr(SECRET))) == (1, REDACTED)
-    assert type(_mask((1, 2))) is tuple
-    assert type(_mask(())) is tuple
-    assert type(_mask([])) is list
+    assert mask((1, SecretStr(SECRET))) == (1, REDACTED)
+    assert type(mask((1, 2))) is tuple
+    assert type(mask(())) is tuple
+    assert type(mask([])) is list
 
 
 def test_a_namedtuple_stays_a_namedtuple() -> None:
-    masked = _mask(Point(SecretStr(SECRET), "visible"))
+    masked = mask(Point(SecretStr(SECRET), "visible"))
 
     assert type(masked) is Point
     assert masked == (REDACTED, "visible")
@@ -209,16 +209,16 @@ def test_a_set_of_a_non_rebuildable_tuple_subclass_stays_hashable_and_redacts() 
     element = Pairs(SecretStr(SECRET), 2)
 
     assert hash(element) is not None
-    assert _mask(element) == [REDACTED, 2]
-    assert _mask({element}) == {(REDACTED, 2)}
-    assert _mask(frozenset({element})) == frozenset({(REDACTED, 2)})
+    assert mask(element) == [REDACTED, 2]
+    assert mask({element}) == {(REDACTED, 2)}
+    assert mask(frozenset({element})) == frozenset({(REDACTED, 2)})
 
 
 def test_a_set_of_a_namedtuple_with_an_extra_constructor_arg_stays_hashable() -> None:
     element = ExtraArgTuple(1, 2, "t")
 
     assert hash(element) is not None
-    assert _mask(frozenset({element})) == frozenset({(1, 2)})
+    assert mask(frozenset({element})) == frozenset({(1, 2)})
 
 
 def test_end_to_end_a_set_of_tuple_subclasses_still_emits_one_redacted_line(
@@ -242,7 +242,7 @@ def test_a_frozenset_field_renders_on_one_line_with_the_secret_masked(
 
     structlog.get_logger().info("set field", keys=frozenset({SecretStr(SECRET), "visible"}))
 
-    payloads = _lines(capsys)
+    payloads = lines(capsys)
     assert len(payloads) == 1, f"the log call did not emit exactly one line: {payloads!r}"
     rendered = payloads[0]["keys"]
     assert SECRET not in json.dumps(payloads), payloads
@@ -258,7 +258,7 @@ def test_a_mapping_proxy_field_renders_on_one_line_with_the_secret_masked(
         "proxy field", headers=types.MappingProxyType({"authorization": f"Bearer {SECRET}"})
     )
 
-    payloads = _lines(capsys)
+    payloads = lines(capsys)
     assert len(payloads) == 1, f"the log call did not emit exactly one line: {payloads!r}"
     assert payloads[0]["headers"] == {"authorization": REDACTED}
     assert SECRET not in json.dumps(payloads)
@@ -280,12 +280,12 @@ def test_a_deeply_nested_mixed_container_still_redacts(
         },
     )
 
-    payloads = _lines(capsys)
+    payloads = lines(capsys)
     assert len(payloads) == 1, f"the log call did not emit exactly one line: {payloads!r}"
     assert SECRET not in json.dumps(payloads), payloads
 
 
-def _nest(container: type, depth: int, leaf: Any) -> Any:
+def nest(container: type, depth: int, leaf: Any) -> Any:
     value: Any = leaf
     for _ in range(depth):
         value = {"inner": value} if container is dict else [value]
@@ -297,24 +297,24 @@ def test_the_depth_bound_is_32() -> None:
 
 
 def test_a_200_level_nested_dict_with_a_secret_at_the_bottom_leaks_nothing() -> None:
-    deep = _nest(dict, 200, {"authorization": SECRET})
+    deep = nest(dict, 200, {"authorization": SECRET})
 
-    masked = _mask(deep)
+    masked = mask(deep)
 
     assert type(masked) is dict
     assert REDACTED in repr(masked)
     assert SECRET not in repr(masked)
-    assert masked == _nest(dict, _MAX_DEPTH, REDACTED)
+    assert masked == nest(dict, _MAX_DEPTH, REDACTED)
 
 
 def test_hashable_truncates_a_200_level_nested_dict_at_the_bound() -> None:
-    deep = _nest(dict, 200, {"authorization": SECRET})
+    deep = nest(dict, 200, {"authorization": SECRET})
 
-    converted = _hashable(deep)
+    converted = hashable(deep)
 
     assert SECRET not in repr(converted)
     assert hash(converted) is not None
-    assert converted == _hashable(_nest(dict, _MAX_DEPTH, REDACTED))
+    assert converted == hashable(nest(dict, _MAX_DEPTH, REDACTED))
 
 
 @pytest.mark.parametrize("container", [dict, list], ids=["dict-chain", "list-chain"])
@@ -323,19 +323,19 @@ def test_a_nesting_depth_just_under_the_bound_still_masks_by_key_name(
     container: type, depth: int
 ) -> None:
     leaf = "authorization" if container is dict else "secret"
-    nested = _nest(container, depth, {leaf: SECRET})
+    nested = nest(container, depth, {leaf: SECRET})
     expected_leaf = {leaf: REDACTED} if depth < _MAX_DEPTH else REDACTED
 
-    masked = _mask(nested)
+    masked = mask(nested)
 
-    assert masked == _nest(container, depth, expected_leaf)
+    assert masked == nest(container, depth, expected_leaf)
     assert SECRET not in repr(masked)
 
 
 def test_a_shallow_structure_keeps_its_shape_and_container_types() -> None:
     value = {"a": [1, {"authorization": SECRET}, (2, 3)], "b": {"c": SecretStr(SECRET)}}
 
-    masked = _mask(value)
+    masked = mask(value)
 
     assert masked == {"a": [1, {"authorization": REDACTED}, (2, 3)], "b": {"c": REDACTED}}
     assert type(masked) is dict

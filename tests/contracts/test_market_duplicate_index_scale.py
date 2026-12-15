@@ -12,7 +12,7 @@ TIMED_SMALL = 2_000
 TIMED_LARGE = 8_000
 
 
-def _version(outcomes: tuple[Outcome, ...], **overrides: Any) -> MarketVersion:
+def version(outcomes: tuple[Outcome, ...], **overrides: Any) -> MarketVersion:
     fields: dict[str, Any] = {
         "venue": "polymarket",
         "venue_market_id": "0xabc",
@@ -29,19 +29,18 @@ def _version(outcomes: tuple[Outcome, ...], **overrides: Any) -> MarketVersion:
     return MarketVersion(**fields)
 
 
-def _distinct(count: int) -> tuple[Outcome, ...]:
+def distinct(count: int) -> tuple[Outcome, ...]:
     return tuple(Outcome(index=index, label=f"o{index}") for index in range(count))
 
 
-def _fastest(outcomes: tuple[Outcome, ...], *, rejected: bool = False) -> float:
-
+def fastest(outcomes: tuple[Outcome, ...], *, rejected: bool = False) -> float:
     def once() -> float:
         started = time.perf_counter()
         if rejected:
             with pytest.raises(ValidationError):
-                _version(outcomes)
+                version(outcomes)
         else:
-            _version(outcomes)
+            version(outcomes)
         return time.perf_counter() - started
 
     once()
@@ -49,14 +48,14 @@ def _fastest(outcomes: tuple[Outcome, ...], *, rejected: bool = False) -> float:
 
 
 def test_a_clean_two_outcome_market_builds() -> None:
-    version = _version((Outcome(index=0, label="YES"), Outcome(index=1, label="NO")))
+    built = version((Outcome(index=0, label="YES"), Outcome(index=1, label="NO")))
 
-    assert [outcome.index for outcome in version.outcomes] == [0, 1]
+    assert [outcome.index for outcome in built.outcomes] == [0, 1]
 
 
 def test_a_duplicate_index_message_is_unchanged() -> None:
     with pytest.raises(ValidationError) as raised:
-        _version((Outcome(index=0, label="YES"), Outcome(index=0, label="NO")))
+        version((Outcome(index=0, label="YES"), Outcome(index=0, label="NO")))
 
     assert "outcome index appears more than once: [0]" in str(raised.value)
 
@@ -71,7 +70,7 @@ def test_duplicated_indices_are_reported_sorted_and_deduplicated() -> None:
     )
 
     with pytest.raises(ValidationError) as raised:
-        _version(outcomes)
+        version(outcomes)
 
     assert "outcome index appears more than once: [2, 5]" in str(raised.value)
 
@@ -84,39 +83,39 @@ def test_one_index_repeated_three_times_is_reported_once() -> None:
     )
 
     with pytest.raises(ValidationError) as raised:
-        _version(outcomes)
+        version(outcomes)
 
     assert "outcome index appears more than once: [7]" in str(raised.value)
 
 
 def test_a_duplicate_at_scale_is_still_refused() -> None:
-    outcomes = (*_distinct(8_000), Outcome(index=7_777, label="dup"))
+    outcomes = (*distinct(8_000), Outcome(index=7_777, label="dup"))
 
     with pytest.raises(ValidationError, match="outcome index appears more than once: \\[7777\\]"):
-        _version(outcomes)
+        version(outcomes)
 
 
 def test_duplicate_detection_scales_linearly() -> None:
-    small = _fastest(_distinct(TIMED_SMALL))
-    large = _fastest(_distinct(TIMED_LARGE))
+    small = fastest(distinct(TIMED_SMALL))
+    large = fastest(distinct(TIMED_LARGE))
 
-    ratio = large / small
+    growth = large / small
 
-    assert ratio < MAX_SCALING_RATIO, (
+    assert growth < MAX_SCALING_RATIO, (
         f"{TIMED_LARGE} outcomes took {large * 1000:.2f} ms against {small * 1000:.2f} ms "
-        f"for {TIMED_SMALL} ({ratio:.1f}x for 4x the input)"
+        f"for {TIMED_SMALL} ({growth:.1f}x for 4x the input)"
     )
 
 
 def test_duplicate_detection_scales_linearly_on_the_rejecting_path() -> None:
     duplicate = (Outcome(index=0, label="dup"),)
-    small = _fastest((*_distinct(TIMED_SMALL), *duplicate), rejected=True)
-    large = _fastest((*_distinct(TIMED_LARGE), *duplicate), rejected=True)
+    small = fastest((*distinct(TIMED_SMALL), *duplicate), rejected=True)
+    large = fastest((*distinct(TIMED_LARGE), *duplicate), rejected=True)
 
     assert small > 0.0, "timing resolution collapsed; the ratio would be meaningless"
-    ratio = large / small
+    growth = large / small
 
-    assert ratio < MAX_SCALING_RATIO, (
+    assert growth < MAX_SCALING_RATIO, (
         f"rejecting {TIMED_LARGE} outcomes took {large * 1000:.2f} ms against "
-        f"{small * 1000:.2f} ms ({ratio:.1f}x for 4x the input)"
+        f"{small * 1000:.2f} ms ({growth:.1f}x for 4x the input)"
     )

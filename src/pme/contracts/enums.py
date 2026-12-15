@@ -8,6 +8,13 @@ class MarketStatus(StrEnum):
     ARCHIVED = "ARCHIVED"
 
 
+class PipelineMode(StrEnum):
+    LIVE = "LIVE"
+    DELAYED = "DELAYED"
+    REPLAY = "REPLAY"
+    BACKFILL = "BACKFILL"
+
+
 class BookStatus(StrEnum):
     LIVE = "LIVE"
     RESYNCING = "RESYNCING"

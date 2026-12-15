@@ -5,16 +5,12 @@ from typing import Protocol
 
 class Clock(Protocol):
     def now_s(self) -> float: ...
-
     def monotonic_s(self) -> float: ...
 
 
 class SystemClock:
-    def now_s(self) -> float:
-        return time.time()
-
-    def monotonic_s(self) -> float:
-        return time.monotonic()
+    now_s = staticmethod(time.time)
+    monotonic_s = staticmethod(time.monotonic)
 
 
 @dataclass

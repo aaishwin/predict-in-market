@@ -483,3 +483,53 @@ def test_every_retention_setting_in_the_message_is_a_real_settings_field(
             f"the message names {setting}, which is not a Settings field "
             f"({sorted(Settings.model_fields)})"
         )
+
+
+def test_plan_window_sorts_and_deduplicates_the_drop_tuple(interval_of: Any) -> None:
+    interval_of("trade", Interval.DAILY, 4)
+    existing = [
+        "trade_2026_03_09",
+        "trade_2026_03_04",
+        "trade_2026_03_07",
+        "trade_2026_03_11",
+        "trade_2026_03_04",
+    ]
+
+    window = plan_window("trade", date(2026, 3, 12), existing)
+
+    assert window.drop == ("trade_2026_03_04", "trade_2026_03_07")
+    assert list(window.drop) == sorted(set(window.drop))
+    assert window.create == (
+        date(2026, 3, 8),
+        date(2026, 3, 10),
+        date(2026, 3, 12),
+        date(2026, 3, 13),
+    )
+    assert list(window.create) == sorted(set(window.create))
+
+
+def test_plan_window_orders_unordered_and_duplicate_existing_starts(interval_of: Any) -> None:
+    interval_of("trade", Interval.DAILY, 4)
+
+    window = plan_window(
+        "trade",
+        date(2026, 3, 12),
+        ["trade_2026_03_11", "trade_2026_03_11", "trade_2026_03_09", "trade_2026_03_09"],
+    )
+
+    assert window.create == (date(2026, 3, 10), date(2026, 3, 12), date(2026, 3, 13))
+    assert window.drop == ()
+    assert window.deferred == 0
+
+
+def test_duplicate_existing_names_do_not_change_the_cap_or_the_deferred_count(
+    interval_of: Any,
+) -> None:
+    interval_of("raw_segment", Interval.MONTHLY, None)
+    single = plan_window("raw_segment", date(2026, 3, 15), ["raw_segment_2000_01"])
+    tripled = plan_window("raw_segment", date(2026, 3, 15), ["raw_segment_2000_01"] * 3)
+
+    assert tripled == single
+    assert len(tripled.create) == 24
+    assert list(tripled.create) == sorted(set(tripled.create))
+    assert tripled.deferred == 291

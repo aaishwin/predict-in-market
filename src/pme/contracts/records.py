@@ -4,15 +4,15 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, field_validator, model_validator
 
 from .enums import QtyBasis
-from .quantity import Micros, PriceMicros, Refusal, StrictInt, _Frozen
-from .scalars import _MAX_ADJUSTED_EXPONENT, _read_decimal
+from .quantity import FrozenModel, Micros, PriceMicros, Refusal, StrictInt
+from .scalars import MAX_ADJUSTED_EXPONENT, read_decimal
 
 TakerSide = Literal["buy", "sell"]
 UNSET_PROPOSED_PRICE = 69
 BINARY_PAYOUT_COUNT = 2
 
 
-class Trade(_Frozen):
+class Trade(FrozenModel):
     venue: str = Field(min_length=1)
     market_id: str = Field(min_length=1)
     outcome_index: StrictInt = Field(ge=0)
@@ -25,7 +25,7 @@ class Trade(_Frozen):
     venue_trade_id: str = Field(min_length=1)
 
 
-class Resolution(_Frozen):
+class Resolution(FrozenModel):
     venue: str = Field(min_length=1)
     market_id: str = Field(min_length=1)
     observed_at_ms: int = Field(ge=0)
@@ -39,21 +39,17 @@ class Resolution(_Frozen):
 
     @field_validator("proposed_price", mode="before")
     @classmethod
-    def _decode_unset_sentinel(cls, value: object) -> object:
-        if isinstance(value, str):
-            decoded = _read_decimal(value)
-            if isinstance(decoded, Refusal):
-                return value
-            if decoded == UNSET_PROPOSED_PRICE:
-                return None
-            if decoded != decoded.to_integral_value():
-                return value
-            return int(decoded)
-        return None if value == UNSET_PROPOSED_PRICE else value
+    def decode_unset_sentinel(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return None if value == UNSET_PROPOSED_PRICE else value
+        decoded = read_decimal(value)
+        if isinstance(decoded, Refusal) or decoded != decoded.to_integral_value():
+            return value
+        return None if decoded == UNSET_PROPOSED_PRICE else int(decoded)
 
     @field_validator("payouts_micro_usdc")
     @classmethod
-    def _binary_payout_length(cls, value: tuple[int, ...]) -> tuple[int, ...]:
+    def binary_payout_length(cls, value: tuple[int, ...]) -> tuple[int, ...]:
         if len(value) != BINARY_PAYOUT_COUNT:
             raise ValueError(
                 f"a binary resolution carries {BINARY_PAYOUT_COUNT} payouts, got {len(value)}"
@@ -61,21 +57,22 @@ class Resolution(_Frozen):
         return value
 
     @model_validator(mode="after")
-    def _symmetric_payout_follows_the_payouts(self) -> Self:
-        if any(payout > 1_000_000 for payout in self.payouts_micro_usdc):
+    def payouts_are_a_binary_pair(self) -> Self:
+        payouts = self.payouts_micro_usdc
+        if max(payouts) > 1_000_000:
             raise ValueError("a payout per share cannot exceed 1_000_000 micros")
-        observed = len(set(self.payouts_micro_usdc)) == 1
+        observed = len(set(payouts)) == 1
         if self.symmetric_payout is None:
             object.__setattr__(self, "symmetric_payout", observed)
         elif self.symmetric_payout != observed:
             raise ValueError(
                 "symmetric_payout contradicts payouts_micro_usdc: "
-                f"stated {self.symmetric_payout}, payouts {self.payouts_micro_usdc}"
+                f"stated {self.symmetric_payout}, payouts {payouts}"
             )
         return self
 
 
-class FeeSpec(_Frozen):
+class FeeSpec(FrozenModel):
     venue: str = Field(min_length=1)
     spec_hash: str = Field(min_length=1)
     fee_type: str = Field(min_length=1)
@@ -88,7 +85,7 @@ class FeeSpec(_Frozen):
 
     @field_validator("rate", "exponent", mode="before")
     @classmethod
-    def _no_float_fee_math(cls, value: object) -> object:
+    def no_float_fee_math(cls, value: object) -> object:
         if isinstance(value, (float, bool)):
             raise TypeError(
                 "fee rate and exponent are Decimal: a float here is imprecise before it is stored"
@@ -97,9 +94,9 @@ class FeeSpec(_Frozen):
 
     @field_validator("rate", "exponent")
     @classmethod
-    def _fee_decimal_is_bounded(cls, value: Decimal) -> Decimal:
+    def fee_decimal_is_bounded(cls, value: Decimal) -> Decimal:
         if not value.is_finite():
             raise ValueError("fee rate and exponent must be finite")
-        if value and value.adjusted() > _MAX_ADJUSTED_EXPONENT:
+        if value and value.adjusted() > MAX_ADJUSTED_EXPONENT:
             raise ValueError(f"fee value magnitude is out of range: exponent {value.adjusted()}")
         return value

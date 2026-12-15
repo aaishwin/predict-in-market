@@ -12,7 +12,7 @@ from pme.contracts.records import FeeSpec, Resolution
 HOSTILE_TEXT_BUDGET_S = 0.25
 
 
-def _resolution(**overrides: Any) -> Resolution:
+def resolution(**overrides: Any) -> Resolution:
     fields: dict[str, Any] = {
         "venue": "polymarket",
         "market_id": "0x0000000000000000000000000000000000000000000000000000000000000001",
@@ -24,7 +24,7 @@ def _resolution(**overrides: Any) -> Resolution:
     return Resolution(**fields)
 
 
-def _fee(**overrides: Any) -> FeeSpec:
+def fee(**overrides: Any) -> FeeSpec:
     fields: dict[str, Any] = {
         "venue": "kalshi",
         "spec_hash": "sha256:00",
@@ -40,14 +40,14 @@ def _fee(**overrides: Any) -> FeeSpec:
 
 @pytest.mark.parametrize("raw", ["69", "69.0", " 69 ", "69.000", 69])
 def test_every_spelling_of_the_sentinel_decodes_to_no_price(raw: object) -> None:
-    assert _resolution(proposed_price=raw).proposed_price is None
+    assert resolution(proposed_price=raw).proposed_price is None
 
 
 def test_a_real_price_still_survives_the_sentinel_decode() -> None:
-    assert _resolution(proposed_price=0).proposed_price == 0
-    assert _resolution(proposed_price="0").proposed_price == 0
-    assert _resolution(proposed_price=420_000).proposed_price == 420_000
-    assert _resolution(proposed_price="1000000").proposed_price == 1_000_000
+    assert resolution(proposed_price=0).proposed_price == 0
+    assert resolution(proposed_price="0").proposed_price == 0
+    assert resolution(proposed_price=420_000).proposed_price == 420_000
+    assert resolution(proposed_price="1000000").proposed_price == 1_000_000
 
 
 @pytest.mark.parametrize(
@@ -73,7 +73,7 @@ def test_a_real_price_still_survives_the_sentinel_decode() -> None:
 )
 def test_a_non_price_is_refused_with_a_validation_error(raw: object) -> None:
     with pytest.raises(ValidationError):
-        _resolution(proposed_price=raw)
+        resolution(proposed_price=raw)
 
 
 def test_no_text_can_escape_the_validator_as_a_non_pydantic_exception() -> None:
@@ -85,7 +85,7 @@ def test_no_text_can_escape_the_validator_as_a_non_pydantic_exception() -> None:
 
     for raw in generated:
         try:
-            _resolution(proposed_price=raw)
+            resolution(proposed_price=raw)
         except ValidationError:
             continue
         except Exception as leaked:
@@ -97,14 +97,14 @@ def test_no_text_can_escape_the_validator_as_a_non_pydantic_exception() -> None:
 @pytest.mark.parametrize("raw", [-69, "-69", "-1", "1000001", 1_000_001])
 def test_a_price_outside_the_micro_range_is_refused(raw: object) -> None:
     with pytest.raises(ValidationError):
-        _resolution(proposed_price=raw)
+        resolution(proposed_price=raw)
 
 
 @pytest.mark.parametrize("raw", ["1e999998", "1e999999999999999999", "1e400000"])
 def test_a_huge_exponent_is_refused_quickly(raw: str) -> None:
     started = time.perf_counter()
     with pytest.raises(ValidationError):
-        _resolution(proposed_price=raw)
+        resolution(proposed_price=raw)
     elapsed = time.perf_counter() - started
 
     assert elapsed < HOSTILE_TEXT_BUDGET_S, f"{raw!r} took {elapsed:.3f} s to refuse"
@@ -124,38 +124,38 @@ def test_a_huge_exponent_is_refused_quickly(raw: str) -> None:
     ],
 )
 def test_a_legitimate_fee_rate_still_builds(raw: object, expected: Decimal) -> None:
-    assert _fee(rate=raw).rate == expected
+    assert fee(rate=raw).rate == expected
 
 
 def test_the_exponent_defaults_to_one() -> None:
-    assert _fee().exponent == Decimal(1)
-    assert _fee(exponent="2").exponent == Decimal(2)
-    assert _fee(exponent=0).exponent == Decimal(0)
+    assert fee().exponent == Decimal(1)
+    assert fee(exponent="2").exponent == Decimal(2)
+    assert fee(exponent=0).exponent == Decimal(0)
 
 
 @pytest.mark.parametrize("field", ["rate", "exponent"])
 @pytest.mark.parametrize("raw", ["1e999998", "1E+16", "1e999999"])
 def test_an_out_of_range_fee_value_is_refused(field: str, raw: str) -> None:
     with pytest.raises(ValidationError):
-        _fee(**{field: raw})
+        fee(**{field: raw})
 
 
 @pytest.mark.parametrize("raw", ["Infinity", "-Infinity", "NaN", "sNaN", "inf", "nan"])
 def test_a_non_finite_fee_value_is_refused(raw: str) -> None:
     with pytest.raises(ValidationError):
-        _fee(rate=raw)
+        fee(rate=raw)
 
 
 def test_a_zero_rate_written_with_a_large_exponent_is_not_refused() -> None:
     zero = Decimal("0E+20")
     assert zero == 0
 
-    assert _fee(rate=zero).rate == 0
+    assert fee(rate=zero).rate == 0
 
 
 def test_every_accepted_rate_is_safe_on_the_money_path() -> None:
     for raw in ["0.07", "1E+15", "-1E+15", "1E-8", "0", "-0.02"]:
-        rate = _fee(rate=raw).rate
+        rate = fee(rate=raw).rate
         product = rate * Decimal(100) * Decimal(1_000_000)
 
         assert product.is_finite(), f"rate {raw!r} produced a non-finite product"
@@ -164,7 +164,7 @@ def test_every_accepted_rate_is_safe_on_the_money_path() -> None:
 def test_a_huge_fee_rate_is_refused_quickly() -> None:
     started = time.perf_counter()
     with pytest.raises(ValidationError):
-        _fee(rate="1e999998")
+        fee(rate="1e999998")
     elapsed = time.perf_counter() - started
 
     assert elapsed < HOSTILE_TEXT_BUDGET_S, f"took {elapsed:.3f} s to refuse a fee rate"

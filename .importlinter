@@ -17,6 +17,7 @@ layers =
     pme.api | pme.orchestration
     pme.backtest | pme.opportunity
     pme.matcher | pme.pricing
+    pme.ingest
     pme.identity | pme.book | pme.bronze
     pme.venues.kalshi | pme.venues.polymarket | pme.store
     pme.contracts | pme.platform

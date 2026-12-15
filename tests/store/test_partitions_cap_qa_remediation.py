@@ -23,7 +23,7 @@ BOOK_RETENTION = 90
 
 
 @pytest.fixture(autouse=True)
-def _pinned_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+def pinned_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def pin(table: str, interval: Interval, retention: int | None) -> None:
         monkeypatch.setitem(
@@ -36,7 +36,7 @@ def _pinned_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     pin("resolution", Interval.MONTHLY, None)
 
 
-def _starts_of(table: str, names: list[str]) -> set[date]:
+def starts_of(table: str, names: list[str]) -> set[date]:
     out: set[date] = set()
     for name in names:
         parts = name[len(table) + 1 :].split("_")
@@ -46,9 +46,9 @@ def _starts_of(table: str, names: list[str]) -> set[date]:
     return out
 
 
-def _expected_candidates(table: str, now: date, existing: list[str]) -> list[date]:
+def expected_candidates(table: str, now: date, existing: list[str]) -> list[date]:
     spec = PARTITIONED[table]
-    attached = _starts_of(table, existing)
+    attached = starts_of(table, existing)
     period = partition_start(table, now)
     retention = spec.retention_days()
     cutoff = None if retention is None else now - timedelta(days=retention)
@@ -73,11 +73,11 @@ def _expected_candidates(table: str, now: date, existing: list[str]) -> list[dat
     return candidates
 
 
-def _assert_cap_contract(table: str, existing: list[str], window: Window) -> list[date]:
-    attached = _starts_of(table, existing)
+def assert_cap_contract(table: str, existing: list[str], window: Window) -> list[date]:
+    attached = starts_of(table, existing)
     period = partition_start(table, TODAY)
     last = next_start_of(table, period)
-    candidates = _expected_candidates(table, TODAY, existing)
+    candidates = expected_candidates(table, TODAY, existing)
     created = set(window.create)
 
     assert len(window.create) <= MAX_CREATE_PER_RUN, window.create
@@ -130,7 +130,7 @@ def next_start_of(table: str, start: date) -> date:
 def test_the_cap_contract_holds_for_every_shape_of_gap(table: str, existing: list[str]) -> None:
     window = plan_window(table, TODAY, existing)
 
-    _assert_cap_contract(table, existing, window)
+    assert_cap_contract(table, existing, window)
 
 
 def test_the_gap_is_capped_so_the_contract_cases_are_not_vacuous() -> None:
@@ -170,9 +170,9 @@ def test_a_deferred_start_is_the_newest_non_mandatory_one(
     window = plan_window(table, TODAY, existing)
     created = set(window.create)
 
-    assert len(created) + window.deferred == len(_expected_candidates(table, TODAY, existing))
+    assert len(created) + window.deferred == len(expected_candidates(table, TODAY, existing))
     assert expected_missing not in created, f"{expected_missing} should have been deferred"
-    assert min(created) == _expected_candidates(table, TODAY, existing)[0]
+    assert min(created) == expected_candidates(table, TODAY, existing)[0]
 
 
 def test_a_26_candidate_gap_defers_two_and_keeps_both_mandatory_starts() -> None:
@@ -207,7 +207,7 @@ def test_last_attached_with_a_capped_gap_creates_today_and_no_duplicate() -> Non
 
 @pytest.mark.postgres
 def test_a_hand_attached_child_with_an_impossible_name_is_still_protected() -> None:
-    pytest.skip("needs Postgres: the `_children` visibility question cannot be settled statically")
+    pytest.skip("needs Postgres: the `children` visibility question cannot be settled statically")
 
 
 @pytest.mark.parametrize(
@@ -243,7 +243,7 @@ def test_a_far_off_existing_child_still_bounds_the_create_window_arithmetically(
 ) -> None:
     window = plan_window(table, now, existing)
 
-    missing = _expected_candidates(table, now, existing)
+    missing = expected_candidates(table, now, existing)
     assert len(missing) == candidates
     assert len(window.create) == MAX_CREATE_PER_RUN
     assert window.create == tuple(sorted(set(window.create)))

@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from collections.abc import AsyncIterator
 
 import httpx
@@ -18,6 +19,14 @@ UNREACHABLE_URL = "http://127.0.0.1:9"
 
 def replay(transport: httpx.MockTransport) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=transport)
+
+
+def test_shared_client_takes_no_body_cap_and_read_capped_owns_it() -> None:
+    shared_parameters = inspect.signature(shared_client).parameters
+    capped_parameters = inspect.signature(read_capped).parameters
+
+    assert "max_bytes" not in shared_parameters, sorted(shared_parameters)
+    assert capped_parameters["max_bytes"].default == MAX_RESPONSE_BYTES
 
 
 def test_a_302_is_returned_rather_than_followed() -> None:
@@ -187,8 +196,3 @@ def test_closing_the_shared_client_twice_leaves_the_next_call_usable() -> None:
 
     assert open_now, "the client after two closes was not usable"
     assert created.is_closed, "the test did not clean up the pool it created"
-
-
-def test_a_non_positive_cap_is_refused() -> None:
-    with pytest.raises(ValueError):
-        shared_client(max_bytes=0)

@@ -5,10 +5,12 @@ market data, matches equivalent markets across the two venues, and reports an ed
 ladder from theoretical probability deviation down to executable edge after fees,
 depth and settlement risk. Read-only: it never places an order.
 
-**State: Phase 1 and Phase 2 are implemented.** The scaffold, module boundaries, typed
-settings, JSON logs, metrics endpoint, health and readiness probes, the local stack, the
-alert rules and the restore drill exist and run in CI. Contracts, schema and the venue
-adapters start at Phase 3.
+**State: Phases 1-8 are implemented.** The scaffold, module boundaries, typed settings,
+JSON logs, metrics endpoint, health and readiness probes, the local stack, the alert
+rules and the restore drill exist and run in CI. So do the contracts, schema and
+migrations, the bronze writer with spill, the venue adapters and parsers for both
+venues, and the REST pollers with cursor checkpoints. Identity resolution, matching,
+pricing, backtest and read routes start at Phase 9.
 
 ## Development
 
@@ -64,9 +66,8 @@ does any matched pair hold a positive edge for more than ten minutes?" with a
 pre-registered rule. Build it first; the streaming pipeline is only worth building if
 it says PROCEED.
 
-Phases 1, 2 and 3 are done. `pme.contracts` is the typed vocabulary every later module
-imports. Nothing reaches a database until Phase 4's migrations apply, so that schema is
-the first thing to prove.
+Phases 1 through 8 are done: contracts, migrations, the bronze writer, both venue
+adapters and the REST pollers exist. Phase 9 (identity resolution) is next.
 
 ## Open decisions before execution
 
@@ -139,8 +140,9 @@ before Phase 29 freezes the API.
   both, and anchor line 442 requires them on the bronze prefix; it is a bucket setting,
   so `deploy/backup.md` records the flag and the stack leaves it off.
 
-- `deploy/alerts.yml` carries seven rules, the count plan task 9 and anchor line 430
-  both name. The anchor's metric table also marks `contract_validation_failures_total`,
+- `deploy/alerts.yml` carries nine rules: the five SLOs and two gap alerts plan task 9
+  and anchor line 430 name, plus the two bronze writer rules from Phase 5. The anchor's
+  metric table also marks `contract_validation_failures_total`,
   `redis_stream_pending_age_seconds` and `http_429_total` as "panel + alert", so those
   three alert obligations wait for the phase that emits them.
 
@@ -161,9 +163,9 @@ before Phase 29 freezes the API.
   exposed unless an operator asks.
 
 - No `up == 0` alert was added for a dead scrape target, because the plan fixes the
-  rule count in `deploy/alerts.yml` at seven (five SLOs plus two gap alerts). A dead
-  target therefore shows on the Prometheus targets page and nowhere else; adding an
-  eighth rule is a plan change, not a config tweak.
+  alert set at the five SLOs plus two gap alerts (nine rules once the two Phase 5
+  bronze rules are counted). A dead target therefore shows on the Prometheus targets
+  page and nowhere else; adding another rule is a plan change, not a config tweak.
 
 - The restore drill drops its `restore_probe` table on success, so running it against
   the dev stack no longer leaves 5000 rows in `pme` and in every later backup.
@@ -175,3 +177,8 @@ before Phase 29 freezes the API.
 - `BookView.age_basis` and `assemble_view` default to `VENUE`, and `book_head.age_basis`
   defaults to `'VENUE'` from revision 0003. D-07 says receive time is not an age, so the
   default must not be the basis that makes the freshness gate vacuous.
+
+- The standards pass added five runtime dependencies the plan table rejected or deferred:
+  `more-itertools`, `toolz`, `sortedcontainers`, `boltons` and `rapidfuzz`.
+- `rapidfuzz` only suggests the nearest known status or version in refusal details;
+  market matching stays exact-fingerprint and does not use fuzzy matching.

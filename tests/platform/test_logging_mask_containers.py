@@ -12,8 +12,8 @@ from pydantic import SecretStr
 from pme.platform.logging import (
     _SECRET_KEYS,
     REDACTED,
-    _mask,
     configure_logging,
+    mask,
 )
 
 Point = namedtuple("Point", "x y")
@@ -34,21 +34,21 @@ class DefaultedPoint(namedtuple("DefaultedPoint", "x y")):
 Wrap = namedtuple("Wrap", "inner label")
 
 
-def _mask_before_fix(value: Any) -> Any:
+def mask_before_fix(value: Any) -> Any:
     if hasattr(value, "get_secret_value"):
         return REDACTED
     if isinstance(value, MutableMapping):
-        return {key: _mask_before_fix_key(key, item) for key, item in value.items()}
+        return {key: mask_before_fix_key(key, item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return type(value)(_mask_before_fix(item) for item in value)
+        return type(value)(mask_before_fix(item) for item in value)
     return value
 
 
-def _mask_before_fix_key(key: object, value: Any) -> Any:
+def mask_before_fix_key(key: object, value: Any) -> Any:
     normalised = str(key).lower().replace("_", "-")
     if normalised in _SECRET_KEYS:
         return REDACTED
-    return _mask_before_fix(value)
+    return mask_before_fix(value)
 
 
 def outcome(fn: Any, value: Any) -> tuple[str, Any]:
@@ -68,7 +68,7 @@ NAMEDTUPLE_FORMS = [
 
 @pytest.mark.parametrize("value", NAMEDTUPLE_FORMS)
 def test_namedtuple_keeps_its_type_with_every_field_masked(value: Any) -> None:
-    masked = _mask(value)
+    masked = mask(value)
 
     assert type(masked) is type(value), f"type changed: {type(value)} -> {type(masked)}"
     assert masked._fields == value._fields
@@ -77,13 +77,13 @@ def test_namedtuple_keeps_its_type_with_every_field_masked(value: Any) -> None:
 
 
 def test_defaulted_namedtuple_was_silently_corrupted_before_the_fix() -> None:
-    before = _mask_before_fix(DefaultedPoint(SecretStr("x-secret"), "y-visible"))
+    before = mask_before_fix(DefaultedPoint(SecretStr("x-secret"), "y-visible"))
 
     assert type(before) is DefaultedPoint, "pre-fix path left the type alone"
     assert before.x != REDACTED, (
         f"pre-fix behaviour changed; the differential claim needs re-deriving: {before!r}"
     )
-    assert _mask(DefaultedPoint(SecretStr("x-secret"), "y-visible")).x == REDACTED
+    assert mask(DefaultedPoint(SecretStr("x-secret"), "y-visible")).x == REDACTED
 
 
 def test_namedtuple_nested_in_dict_list_and_namedtuple() -> None:
@@ -94,7 +94,7 @@ def test_namedtuple_nested_in_dict_list_and_namedtuple() -> None:
         "in_namedtuple": Wrap(Point(SecretStr("s5"), "keep"), "label"),
     }
 
-    masked = _mask(value)
+    masked = mask(value)
 
     assert isinstance(masked["direct"], Point)
     assert masked["direct"] == Point(REDACTED, "keep")
@@ -120,24 +120,24 @@ PLAIN_CONTAINERS = [
 
 @pytest.mark.parametrize(("value", "expected_type"), PLAIN_CONTAINERS)
 def test_plain_containers_keep_their_type(value: Any, expected_type: type) -> None:
-    masked = _mask(value)
+    masked = mask(value)
 
     assert type(masked) is expected_type, f"{expected_type} became {type(masked)}"
     assert masked == value
-    assert outcome(_mask, value) == outcome(_mask_before_fix, value)
+    assert outcome(mask, value) == outcome(mask_before_fix, value)
 
 
 def test_nested_plain_container_combinations_are_unchanged() -> None:
     value = {"a": [(1,), [2, {"b": ([], ())}]]}
 
-    assert _mask(value) == _mask_before_fix(value) == value
-    assert type(_mask(value)["a"]) is list
-    assert type(_mask(value)["a"][1]) is list
-    assert type(_mask(value)["a"][1][1]["b"]) is tuple
+    assert mask(value) == mask_before_fix(value) == value
+    assert type(mask(value)["a"]) is list
+    assert type(mask(value)["a"][1]) is list
+    assert type(mask(value)["a"][1][1]["b"]) is tuple
 
 
 def test_secretstr_inside_namedtuple_and_list_inside_namedtuple() -> None:
-    masked = _mask(Point(SecretStr("top-secret"), [SecretStr("list-secret"), 1]))
+    masked = mask(Point(SecretStr("top-secret"), [SecretStr("list-secret"), 1]))
 
     assert masked == Point(REDACTED, [REDACTED, 1])
     assert "secret" not in repr(masked)
@@ -148,9 +148,9 @@ def test_every_declared_secret_key_is_masked_in_three_shapes(key: Any) -> None:
     secret = "raw-value"
     nested = {"env": {key: secret}, "kept": "visible"}
 
-    top = _mask({key: secret})
-    deep = _mask(nested)
-    boxed = _mask(Wrap({key: secret}, "label"))
+    top = mask({key: secret})
+    deep = mask(nested)
+    boxed = mask(Wrap({key: secret}, "label"))
 
     assert top == {key: REDACTED}, f"top-level {key!r} not masked: {top!r}"
     assert deep["env"] == {key: REDACTED}
@@ -160,8 +160,8 @@ def test_every_declared_secret_key_is_masked_in_three_shapes(key: Any) -> None:
 
 
 def test_underscore_spelling_of_a_secret_key_is_masked_too() -> None:
-    assert _mask({"KALSHI_ACCESS_SIGNATURE": "raw"}) == {"KALSHI_ACCESS_SIGNATURE": REDACTED}
-    assert _mask({"Private_Key": "raw"}) == {"Private_Key": REDACTED}
+    assert mask({"KALSHI_ACCESS_SIGNATURE": "raw"}) == {"KALSHI_ACCESS_SIGNATURE": REDACTED}
+    assert mask({"Private_Key": "raw"}) == {"Private_Key": REDACTED}
 
 
 class Pairs(tuple[Any, ...]):
@@ -195,7 +195,7 @@ DIFFERENTIAL_CASES = [
 
 @pytest.mark.parametrize("value", DIFFERENTIAL_CASES)
 def test_behaviour_matches_the_pre_fix_implementation(value: Any) -> None:
-    assert outcome(_mask, value) == outcome(_mask_before_fix, value)
+    assert outcome(mask, value) == outcome(mask_before_fix, value)
 
 
 @pytest.mark.parametrize(
@@ -209,15 +209,15 @@ def test_behaviour_matches_the_pre_fix_implementation(value: Any) -> None:
 def test_a_not_rebuildable_container_falls_back_to_a_plain_list(
     value: Any, before_raises: bool
 ) -> None:
-    assert outcome(_mask, value) == ("returned", (list, [1, 2]))
+    assert outcome(mask, value) == ("returned", (list, [1, 2]))
     if before_raises:
         with pytest.raises(TypeError):
-            _mask_before_fix(value)
+            mask_before_fix(value)
     else:
-        assert outcome(_mask_before_fix, value)[0] == "returned"
+        assert outcome(mask_before_fix, value)[0] == "returned"
 
 
-def _lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+def lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     return [json.loads(line) for line in lines]
 
@@ -232,7 +232,7 @@ def test_a_namedtuple_in_a_log_field_does_not_kill_the_line(
         points=[Point(3, 4)],
     ).info("with namedtulles")
 
-    payloads = _lines(capsys)
+    payloads = lines(capsys)
     assert len(payloads) == 1, f"log call did not emit exactly one line: {payloads!r}"
     assert payloads[0]["point"] == [REDACTED, "visible"]
     assert payloads[0]["points"] == [[3, 4]]
@@ -246,3 +246,24 @@ def test_container_values_survive_the_renderer_unchanged() -> None:
 
     assert rendered["l"] == [1, [2, 3]]
     assert rendered["t"] == [4, 5]
+
+
+def test_a_namedtuple_under_a_secret_key_is_redacted_whole() -> None:
+    masked = mask({"token": Wrap(inner={"a": 1}, label="visible")})
+
+    assert masked == {"token": REDACTED}
+
+
+def test_a_frozenset_of_namedtuples_keeps_its_type_and_shape() -> None:
+    wrapped = Wrap(inner=("a", "b"), label="l")
+
+    masked = mask({"w": frozenset({wrapped})})
+
+    assert type(masked["w"]) is frozenset
+    assert masked["w"] == frozenset({wrapped})
+
+
+def test_a_list_of_mappings_masks_every_secret_key_at_every_level() -> None:
+    masked = mask({"rows": [{"token": "t", "b": [{"api_key": "k", "c": 1}]}]})
+
+    assert masked == {"rows": [{"token": REDACTED, "b": [{"api_key": REDACTED, "c": 1}]}]}

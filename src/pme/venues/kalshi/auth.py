@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import base64
 from collections.abc import Callable
 from pathlib import Path
@@ -27,7 +25,7 @@ def presign_string(timestamp_ms: int, method: str, path: str) -> str:
     return f"{timestamp_ms}{method.upper()}{target}"
 
 
-def _signature_for(key_id: str, private_key: PrivateKeyTypes) -> Callable[[bytes], bytes]:
+def signature_for(key_id: str, private_key: PrivateKeyTypes) -> Callable[[bytes], bytes]:
     if isinstance(private_key, rsa.RSAPrivateKey):
         return lambda message: private_key.sign(message, PSS_PADDING, hashes.SHA256())
     if isinstance(private_key, ed25519.Ed25519PrivateKey):
@@ -41,10 +39,10 @@ class Signer:
     def __init__(self, key_id: str, private_key: PrivateKeyTypes, clock: Clock) -> None:
         self.key_id = key_id
         self._clock = clock
-        self._sign_message = _signature_for(key_id, private_key)
+        self._sign_message = signature_for(key_id, private_key)
 
     @classmethod
-    def from_path(cls, key_id: str, path: Path | str, clock: Clock) -> Signer:
+    def from_path(cls, key_id: str, path: Path | str, clock: Clock) -> "Signer":
         pem = Path(path).read_bytes()
         return cls(key_id, serialization.load_pem_private_key(pem, password=None), clock)
 

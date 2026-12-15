@@ -1,20 +1,12 @@
 from collections.abc import Sequence
-from typing import Final
+from typing import Any, Final
 
 import sqlalchemy as sa
 from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import TSTZRANGE
 
-from pme.contracts.enums import (
-    BookSource,
-    BookStatus,
-    Comparator,
-    GroupRole,
-    MarketStatus,
-    QtyBasis,
-    ReasonCode,
-)
-from pme.store.partitions import is_partition_child as is_partition_child
+from pme.contracts import enums
+from pme.store.partitions import is_partition_child
 
 __all__ = ["MARKET_VERSION_NO_OVERLAP", "is_partition_child", "metadata"]
 
@@ -31,355 +23,287 @@ metadata: Final[sa.MetaData] = sa.MetaData(naming_convention=NAMING_CONVENTION)
 _TIME_BASES: Final[tuple[str, ...]] = ("instant", "close_of_period")
 _TAKER_SIDES: Final[tuple[str, ...]] = ("buy", "sell")
 _AGE_BASES: Final[tuple[str, ...]] = ("VENUE", "RECEIVE")
-
 _BINARY_PAYOUTS = 2
 _MICROS_PER_SHARE = 1_000_000
 _SHA256_HEX = "^[0-9a-f]{64}$"
 
 
-def _literal(value: str) -> str:
+def literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _in_list(values: Sequence[str]) -> str:
-    return ", ".join(_literal(value) for value in values)
-
-
-def _add_check(table: sa.Table, name: str, condition: str) -> None:
+def add_check(table: sa.Table, suffix: str, condition: str) -> None:
+    name = f"{table.name}_{suffix}_check"
     table.append_constraint(sa.CheckConstraint(condition, name=name))
 
 
-def _add_enum_check(table: sa.Table, column: str, values: Sequence[str]) -> None:
-    _add_check(table, f"{table.name}_{column}_check", f"{column} IN ({_in_list(values)})")
+def add_enum_check(table: sa.Table, column: str, values: Sequence[str]) -> None:
+    add_check(table, column, f"{column} IN ({', '.join(literal(value) for value in values)})")
 
 
-def _add_range_check(table: sa.Table, column: str, low: int, high: int) -> None:
-    _add_check(table, f"{table.name}_{column}_check", f"{column} BETWEEN {low} AND {high}")
+def add_range_check(table: sa.Table, column: str, low: int, high: int) -> None:
+    add_check(table, column, f"{column} BETWEEN {low} AND {high}")
 
 
-def _add_non_negative_check(table: sa.Table, column: str) -> None:
-    _add_check(table, f"{table.name}_{column}_check", f"{column} >= 0")
+def add_non_negative_check(table: sa.Table, *columns: str) -> None:
+    for column in columns:
+        add_check(table, column, f"{column} >= 0")
 
 
-def _now() -> sa.TextClause:
-    return sa.text("now()")
+def columns(
+    kind: type[sa.types.TypeEngine[Any]] | sa.types.TypeEngine[Any],
+    *names: str,
+    nullable: bool = False,
+    default: str | None = None,
+) -> tuple[sa.Column[Any], ...]:
+    server_default = None if default is None else sa.text(default)
+    return tuple(
+        sa.Column(name, kind, nullable=nullable, server_default=server_default) for name in names
+    )
 
 
-sa.Table(
+def declare(
+    name: str, *items: sa.Column[Any] | sa.Constraint | sa.Index, partition_by: str | None = None
+) -> sa.Table:
+    if partition_by is None:
+        return sa.Table(name, metadata, *items)
+    return sa.Table(name, metadata, *items, postgresql_partition_by=partition_by)
+
+
+def unique(name: str, fields: str) -> sa.UniqueConstraint:
+    # Space-separated column names keep each constraint declaration on one line.
+    return sa.UniqueConstraint(*fields.split(), name=name)
+
+
+def foreign_key(column: str, target: str, *, name: str) -> sa.ForeignKeyConstraint:
+    return sa.ForeignKeyConstraint([column], [target], name=name, ondelete="RESTRICT")
+
+
+def present(column: str) -> sa.TextClause:
+    return sa.text(f"{column} IS NOT NULL")
+
+
+venue_series = declare(
     "venue_series",
-    metadata,
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("venue_id", sa.Text, nullable=False),
-    sa.Column("title", sa.Text, nullable=False, server_default=sa.text("''")),
-    sa.Column("category", sa.Text),
-    sa.Column("frequency", sa.Text),
-    sa.Column("market_type", sa.Text),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
+    *columns(sa.Text, "venue", "venue_id"),
+    *columns(sa.Text, "title", default="''"),
+    *columns(sa.Text, "category", "frequency", "market_type", nullable=True),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
     sa.PrimaryKeyConstraint("venue", "venue_id", name="pk_venue_series"),
 )
-
-sa.Table(
+venue_event = declare(
     "venue_event",
-    metadata,
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("venue_id", sa.Text, nullable=False),
-    sa.Column("series_id", sa.Text),
-    sa.Column("title", sa.Text, nullable=False, server_default=sa.text("''")),
-    sa.Column("category", sa.Text),
-    sa.Column("open_ts_ms", sa.BigInteger),
-    sa.Column("close_ts_ms", sa.BigInteger),
-    sa.Column("status", sa.Text),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
+    *columns(sa.Text, "venue", "venue_id"),
+    *columns(sa.Text, "series_id", nullable=True),
+    *columns(sa.Text, "title", default="''"),
+    *columns(sa.Text, "category", nullable=True),
+    *columns(sa.BigInteger, "open_ts_ms", "close_ts_ms", nullable=True),
+    *columns(sa.Text, "status", nullable=True),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
     sa.PrimaryKeyConstraint("venue", "venue_id", name="pk_venue_event"),
 )
-
-market = sa.Table(
+market = declare(
     "market",
-    metadata,
     sa.Column("market_id", sa.Text, primary_key=True),
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("venue_market_id", sa.Text, nullable=False),
-    sa.Column("venue_series_id", sa.Text),
-    sa.Column("market_type", sa.Text, nullable=False),
-    sa.Column("group_role", sa.Text, nullable=False),
-    sa.Column("status", sa.Text, nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
-    sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
+    *columns(sa.Text, "venue", "venue_market_id"),
+    *columns(sa.Text, "venue_series_id", nullable=True),
+    *columns(sa.Text, "market_type", "group_role", "status"),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
+    *columns(sa.DateTime(timezone=True), "updated_at", default="now()"),
     sa.PrimaryKeyConstraint("market_id", name="pk_market"),
-    sa.UniqueConstraint("venue", "venue_market_id", name="uq_market_venue_venue_market_id"),
+    unique("uq_market_venue_venue_market_id", "venue venue_market_id"),
+    sa.Index("ix_market_venue_status", "venue", "status"),
 )
-_add_enum_check(market, "group_role", tuple(member.value for member in GroupRole))
-_add_enum_check(market, "status", tuple(member.value for member in MarketStatus))
-sa.Index("ix_market_venue_status", market.c.venue, market.c.status)
-
-market_version = sa.Table(
+add_enum_check(market, "group_role", tuple(member.value for member in enums.GroupRole))
+add_enum_check(market, "status", tuple(member.value for member in enums.MarketStatus))
+market_version = declare(
     "market_version",
-    metadata,
     sa.Column("version_id", sa.BigInteger, sa.Identity(always=True), primary_key=True),
-    sa.Column("market_id", sa.Text, nullable=False),
+    *columns(sa.Text, "market_id"),
     sa.Column("valid", TSTZRANGE, nullable=False),
-    sa.Column("claim_hash", sa.Text, nullable=False),
-    sa.Column("market_type", sa.Text, nullable=False),
-    sa.Column("group_role", sa.Text, nullable=False),
-    sa.Column("comparator", sa.Text, nullable=False),
-    sa.Column("threshold_micros", sa.BigInteger),
-    sa.Column("deadline_ms", sa.BigInteger),
-    sa.Column("time_basis", sa.Text, nullable=False),
-    sa.Column("tick_micros", sa.BigInteger, nullable=False),
-    sa.Column("settlement_authority", sa.Text),
-    sa.Column(
-        "settlement_authority_proxied",
-        sa.Boolean,
-        nullable=False,
-        server_default=sa.text("false"),
-    ),
-    sa.Column("rules_primary", sa.Text, nullable=False, server_default=sa.text("''")),
-    sa.Column("rules_secondary", sa.Text),
+    *columns(sa.Text, "claim_hash", "market_type", "group_role", "comparator"),
+    *columns(sa.BigInteger, "threshold_micros", "deadline_ms", nullable=True),
+    *columns(sa.Text, "time_basis"),
+    *columns(sa.BigInteger, "tick_micros"),
+    *columns(sa.Text, "settlement_authority", nullable=True),
+    *columns(sa.Boolean, "settlement_authority_proxied", default="false"),
+    *columns(sa.Text, "rules_primary", default="''"),
+    *columns(sa.Text, "rules_secondary", nullable=True),
     sa.PrimaryKeyConstraint("version_id", name="pk_market_version"),
-    sa.ForeignKeyConstraint(
-        ["market_id"],
-        ["market.market_id"],
-        name="fk_market_version_market_id_market",
-        ondelete="RESTRICT",
-    ),
+    foreign_key("market_id", "market.market_id", name="fk_market_version_market_id_market"),
+    sa.Index("ix_market_version_claim_hash", "claim_hash"),
+    sa.Index("ix_market_version_valid", "valid", postgresql_using="gist"),
 )
-_add_enum_check(market_version, "group_role", tuple(member.value for member in GroupRole))
-_add_enum_check(market_version, "comparator", tuple(member.value for member in Comparator))
-_add_enum_check(market_version, "time_basis", _TIME_BASES)
-_add_check(
-    market_version,
-    "market_version_valid_half_open_check",
-    "lower_inc(valid) AND NOT upper_inc(valid)",
-)
-_add_check(market_version, "market_version_tick_micros_check", "tick_micros > 0")
+add_enum_check(market_version, "group_role", tuple(member.value for member in enums.GroupRole))
+add_enum_check(market_version, "comparator", tuple(member.value for member in enums.Comparator))
+add_enum_check(market_version, "time_basis", _TIME_BASES)
+add_check(market_version, "valid_half_open", "lower_inc(valid) AND NOT upper_inc(valid)")
+add_check(market_version, "tick_micros", "tick_micros > 0")
 MARKET_VERSION_NO_OVERLAP: Final[sa.DDL] = sa.DDL(  # type: ignore[no-untyped-call]
     "ALTER TABLE market_version ADD CONSTRAINT market_version_no_overlap "
     "EXCLUDE USING gist (market_id WITH =, valid WITH &&)"
 )
 event.listen(market_version, "after_create", MARKET_VERSION_NO_OVERLAP)
-sa.Index("ix_market_version_claim_hash", market_version.c.claim_hash)
-sa.Index("ix_market_version_valid", market_version.c.valid, postgresql_using="gist")
-
-outcome = sa.Table(
+outcome = declare(
     "outcome",
-    metadata,
-    sa.Column("market_id", sa.Text, nullable=False),
+    *columns(sa.Text, "market_id"),
     sa.Column("outcome_index", sa.Integer, nullable=False),
-    sa.Column("label", sa.Text, nullable=False),
-    sa.Column("token_id", sa.Text),
-    sa.Column("condition_id", sa.Text),
+    *columns(sa.Text, "label"),
+    *columns(sa.Text, "token_id", "condition_id", nullable=True),
     sa.PrimaryKeyConstraint("market_id", "outcome_index", name="pk_outcome"),
-    sa.ForeignKeyConstraint(
-        ["market_id"],
-        ["market.market_id"],
-        name="fk_outcome_market_id_market",
-        ondelete="RESTRICT",
-    ),
+    foreign_key("market_id", "market.market_id", name="fk_outcome_market_id_market"),
+    sa.Index("uq_outcome_token_id", "token_id", unique=True, postgresql_where=present("token_id")),
+    sa.Index("ix_outcome_condition_id", "condition_id", postgresql_where=present("condition_id")),
 )
-_add_non_negative_check(outcome, "outcome_index")
-sa.Index(
-    "uq_outcome_token_id",
-    outcome.c.token_id,
-    unique=True,
-    postgresql_where=sa.text("token_id IS NOT NULL"),
-)
-sa.Index(
-    "ix_outcome_condition_id",
-    outcome.c.condition_id,
-    postgresql_where=sa.text("condition_id IS NOT NULL"),
-)
-
-
-raw_segment = sa.Table(
+add_non_negative_check(outcome, "outcome_index")
+raw_segment = declare(
     "raw_segment",
-    metadata,
     sa.Column("dt", sa.Date, nullable=False),
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("channel", sa.Text, nullable=False),
-    sa.Column("sha256", sa.Text, nullable=False),
-    sa.Column("object_key", sa.Text, nullable=False),
-    sa.Column("byte_size", sa.BigInteger, nullable=False),
-    sa.Column("row_count", sa.BigInteger, nullable=False),
-    sa.Column("first_ts_ms", sa.BigInteger),
-    sa.Column("last_ts_ms", sa.BigInteger),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
-    sa.UniqueConstraint(
-        "venue", "channel", "sha256", "dt", name="uq_raw_segment_venue_channel_sha256_dt"
-    ),
-    postgresql_partition_by="RANGE (dt)",
+    *columns(sa.Text, "venue", "channel", "sha256", "object_key"),
+    *columns(sa.BigInteger, "byte_size", "row_count"),
+    *columns(sa.BigInteger, "first_ts_ms", "last_ts_ms", nullable=True),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
+    unique("uq_raw_segment_venue_channel_sha256_dt", "venue channel sha256 dt"),
+    partition_by="RANGE (dt)",
 )
-_add_check(raw_segment, "raw_segment_sha256_check", f"sha256 ~ {_literal(_SHA256_HEX)}")
-_add_non_negative_check(raw_segment, "byte_size")
-_add_non_negative_check(raw_segment, "row_count")
-
-book_head = sa.Table(
+add_check(raw_segment, "sha256", f"sha256 ~ {literal(_SHA256_HEX)}")
+add_non_negative_check(raw_segment, "byte_size", "row_count")
+book_head = declare(
     "book_head",
-    metadata,
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("market_id", sa.Text, nullable=False),
-    sa.Column("status", sa.Text, nullable=False),
-    sa.Column("best_bid_micros", sa.BigInteger),
-    sa.Column("best_ask_micros", sa.BigInteger),
-    sa.Column("seq_or_hash", sa.Text),
-    sa.Column("ts_exchange_ms", sa.BigInteger),
-    sa.Column("ts_recv_ms", sa.BigInteger, nullable=False),
-    sa.Column("age_ms", sa.BigInteger),
-    sa.Column("age_basis", sa.Text, nullable=False, server_default=sa.text("'VENUE'")),
-    sa.Column("crossed", sa.Boolean, nullable=False, server_default=sa.text("false")),
-    sa.Column("source", sa.Text, nullable=False),
-    sa.Column("reason", sa.Text),
-    sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
+    *columns(sa.Text, "venue", "market_id", "status"),
+    *columns(sa.BigInteger, "best_bid_micros", "best_ask_micros", nullable=True),
+    *columns(sa.Text, "seq_or_hash", nullable=True),
+    *columns(sa.BigInteger, "ts_exchange_ms", nullable=True),
+    *columns(sa.BigInteger, "ts_recv_ms"),
+    *columns(sa.BigInteger, "age_ms", nullable=True),
+    *columns(sa.Text, "age_basis", default="'VENUE'"),
+    *columns(sa.Boolean, "crossed", default="false"),
+    *columns(sa.Text, "source"),
+    *columns(sa.Text, "reason", nullable=True),
+    *columns(sa.DateTime(timezone=True), "updated_at", default="now()"),
     sa.PrimaryKeyConstraint("venue", "market_id", name="pk_book_head"),
+    sa.Index("ix_book_head_not_live", "status", postgresql_where=sa.text("status <> 'LIVE'")),
 )
-_add_enum_check(book_head, "status", tuple(member.value for member in BookStatus))
-_add_enum_check(book_head, "source", tuple(member.value for member in BookSource))
-_add_enum_check(book_head, "reason", tuple(member.value for member in ReasonCode))
-_add_enum_check(book_head, "age_basis", _AGE_BASES)
-_add_range_check(book_head, "best_bid_micros", 0, _MICROS_PER_SHARE)
-_add_range_check(book_head, "best_ask_micros", 0, _MICROS_PER_SHARE)
-_add_non_negative_check(book_head, "ts_recv_ms")
-_add_non_negative_check(book_head, "age_ms")
-sa.Index(
-    "ix_book_head_not_live",
-    book_head.c.status,
-    postgresql_where=sa.text("status <> 'LIVE'"),
-)
-
-book_snapshot_index = sa.Table(
+add_enum_check(book_head, "status", tuple(member.value for member in enums.BookStatus))
+add_enum_check(book_head, "source", tuple(member.value for member in enums.BookSource))
+add_enum_check(book_head, "reason", tuple(member.value for member in enums.ReasonCode))
+add_enum_check(book_head, "age_basis", _AGE_BASES)
+add_range_check(book_head, "best_bid_micros", 0, _MICROS_PER_SHARE)
+add_range_check(book_head, "best_ask_micros", 0, _MICROS_PER_SHARE)
+add_non_negative_check(book_head, "ts_recv_ms", "age_ms")
+book_snapshot_index = declare(
     "book_snapshot_index",
-    metadata,
     sa.Column("dt", sa.Date, nullable=False),
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("market_id", sa.Text, nullable=False),
-    sa.Column("conn_epoch", sa.BigInteger, nullable=False, server_default=sa.text("0")),
-    sa.Column("seq_or_hash", sa.Text, nullable=False),
-    sa.Column("ts_recv_ms", sa.BigInteger, nullable=False),
-    sa.Column("ts_exchange_ms", sa.BigInteger),
-    sa.Column("best_bid_micros", sa.BigInteger),
-    sa.Column("best_ask_micros", sa.BigInteger),
-    sa.Column("crossed", sa.Boolean, nullable=False, server_default=sa.text("false")),
-    sa.Column("status", sa.Text, nullable=False),
-    sa.Column("source", sa.Text, nullable=False),
-    sa.Column("object_key", sa.Text, nullable=False),
-    sa.Column("sha256", sa.Text),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
-    sa.UniqueConstraint(
-        "venue",
-        "market_id",
-        "conn_epoch",
-        "seq_or_hash",
-        "dt",
-        name="uq_book_snapshot_index_book_key",
-    ),
-    postgresql_partition_by="RANGE (dt)",
+    *columns(sa.Text, "venue", "market_id"),
+    *columns(sa.BigInteger, "conn_epoch", default="0"),
+    *columns(sa.Text, "seq_or_hash"),
+    *columns(sa.BigInteger, "ts_recv_ms"),
+    *columns(sa.BigInteger, "ts_exchange_ms", nullable=True),
+    *columns(sa.BigInteger, "best_bid_micros", "best_ask_micros", nullable=True),
+    *columns(sa.Boolean, "crossed", default="false"),
+    *columns(sa.Text, "status", "source", "object_key"),
+    *columns(sa.Text, "sha256", nullable=True),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
+    unique("uq_book_snapshot_index_book_key", "venue market_id conn_epoch seq_or_hash dt"),
+    partition_by="RANGE (dt)",
 )
-_add_enum_check(book_snapshot_index, "status", tuple(member.value for member in BookStatus))
-_add_enum_check(book_snapshot_index, "source", tuple(member.value for member in BookSource))
-_add_range_check(book_snapshot_index, "best_bid_micros", 0, _MICROS_PER_SHARE)
-_add_range_check(book_snapshot_index, "best_ask_micros", 0, _MICROS_PER_SHARE)
-_add_non_negative_check(book_snapshot_index, "ts_recv_ms")
-_add_check(
-    book_snapshot_index, "book_snapshot_index_sha256_check", f"sha256 ~ {_literal(_SHA256_HEX)}"
-)
+add_enum_check(book_snapshot_index, "status", tuple(member.value for member in enums.BookStatus))
+add_enum_check(book_snapshot_index, "source", tuple(member.value for member in enums.BookSource))
+add_range_check(book_snapshot_index, "best_bid_micros", 0, _MICROS_PER_SHARE)
+add_range_check(book_snapshot_index, "best_ask_micros", 0, _MICROS_PER_SHARE)
+add_non_negative_check(book_snapshot_index, "ts_recv_ms")
+add_check(book_snapshot_index, "sha256", f"sha256 ~ {literal(_SHA256_HEX)}")
 sa.Index(
     "ix_book_snapshot_index_venue_market_id_ts_recv_ms",
     book_snapshot_index.c.venue,
     book_snapshot_index.c.market_id,
     sa.desc(book_snapshot_index.c.ts_recv_ms),
 )
-
-trade = sa.Table(
+trade = declare(
     "trade",
-    metadata,
     sa.Column("dt", sa.Date, nullable=False),
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("market_id", sa.Text, nullable=False),
+    *columns(sa.Text, "venue", "market_id"),
     sa.Column("outcome_index", sa.Integer, nullable=False),
-    sa.Column("price_micros", sa.BigInteger, nullable=False),
-    sa.Column("qty_micros", sa.BigInteger, nullable=False),
-    sa.Column("qty_basis", sa.Text, nullable=False),
-    sa.Column("taker_side", sa.Text, nullable=False),
-    sa.Column("ts_exchange_ms", sa.BigInteger),
-    sa.Column("ts_recv_ms", sa.BigInteger, nullable=False),
-    sa.Column("venue_trade_id", sa.Text, nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
-    sa.UniqueConstraint("venue", "venue_trade_id", "dt", name="uq_trade_venue_venue_trade_id_dt"),
-    postgresql_partition_by="RANGE (dt)",
+    *columns(sa.BigInteger, "price_micros", "qty_micros"),
+    *columns(sa.Text, "qty_basis", "taker_side"),
+    *columns(sa.BigInteger, "ts_exchange_ms", nullable=True),
+    *columns(sa.BigInteger, "ts_recv_ms"),
+    *columns(sa.Text, "venue_trade_id"),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
+    unique("uq_trade_venue_venue_trade_id_dt", "venue venue_trade_id dt"),
+    sa.Index("ix_trade_ts_recv_ms_brin", "ts_recv_ms", postgresql_using="brin"),
+    partition_by="RANGE (dt)",
 )
-_add_non_negative_check(trade, "outcome_index")
-_add_range_check(trade, "price_micros", 0, _MICROS_PER_SHARE)
-_add_non_negative_check(trade, "qty_micros")
-_add_enum_check(trade, "qty_basis", tuple(member.value for member in QtyBasis))
-_add_enum_check(trade, "taker_side", _TAKER_SIDES)
-_add_non_negative_check(trade, "ts_recv_ms")
+add_non_negative_check(trade, "outcome_index", "qty_micros", "ts_recv_ms")
+add_range_check(trade, "price_micros", 0, _MICROS_PER_SHARE)
+add_enum_check(trade, "qty_basis", tuple(member.value for member in enums.QtyBasis))
+add_enum_check(trade, "taker_side", _TAKER_SIDES)
 sa.Index(
     "ix_trade_venue_market_id_ts_recv_ms",
     trade.c.venue,
     trade.c.market_id,
     sa.desc(trade.c.ts_recv_ms),
 )
-sa.Index("ix_trade_ts_recv_ms_brin", trade.c.ts_recv_ms, postgresql_using="brin")
-
-resolution = sa.Table(
+resolution = declare(
     "resolution",
-    metadata,
     sa.Column("dt", sa.Date, nullable=False),
-    sa.Column("venue", sa.Text, nullable=False),
-    sa.Column("market_id", sa.Text, nullable=False),
-    sa.Column("observed_at_ms", sa.BigInteger, nullable=False),
-    sa.Column("status", sa.Text, nullable=False),
+    *columns(sa.Text, "venue", "market_id"),
+    *columns(sa.BigInteger, "observed_at_ms"),
+    *columns(sa.Text, "status"),
     sa.Column("payouts_micro_usdc", sa.ARRAY(sa.BigInteger), nullable=False),
-    sa.Column("settlement_value_micros", sa.BigInteger),
-    sa.Column("settlement_ts_ms", sa.BigInteger),
-    sa.Column("symmetric_payout", sa.Boolean),
-    sa.Column("resolution_source", sa.Text),
-    sa.Column("proposed_price", sa.BigInteger),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
-    sa.UniqueConstraint(
-        "venue",
-        "market_id",
-        "observed_at_ms",
-        "status",
-        "dt",
-        name="uq_resolution_venue_market_id_observed_at_ms_status_dt",
+    *columns(sa.BigInteger, "settlement_value_micros", "settlement_ts_ms", nullable=True),
+    *columns(sa.Boolean, "symmetric_payout", nullable=True),
+    *columns(sa.Text, "resolution_source", nullable=True),
+    *columns(sa.BigInteger, "proposed_price", nullable=True),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
+    unique(
+        "uq_resolution_venue_market_id_observed_at_ms_status_dt",
+        "venue market_id observed_at_ms status dt",
     ),
-    postgresql_partition_by="RANGE (dt)",
+    partition_by="RANGE (dt)",
 )
-_add_non_negative_check(resolution, "observed_at_ms")
-_add_check(
+add_non_negative_check(resolution, "observed_at_ms")
+add_check(
     resolution,
-    "resolution_payouts_micro_usdc_check",
+    "payouts_micro_usdc",
     f"coalesce(array_length(payouts_micro_usdc, 1), 0) = {_BINARY_PAYOUTS}",
 )
-_add_range_check(resolution, "proposed_price", 0, _MICROS_PER_SHARE)
-
-
-sa.Table(
+add_range_check(resolution, "proposed_price", 0, _MICROS_PER_SHARE)
+idempotency_key = declare(
     "idempotency_key",
-    metadata,
-    sa.Column("scope", sa.Text, nullable=False),
-    sa.Column("key", sa.Text, nullable=False),
-    sa.Column("request_hash", sa.Text, nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
+    *columns(sa.Text, "scope", "key", "request_hash"),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
     sa.PrimaryKeyConstraint("scope", "key", name="pk_idempotency_key"),
 )
-
-pipeline_check = sa.Table(
+pipeline_check = declare(
     "pipeline_check",
-    metadata,
-    sa.Column("check_name", sa.Text, nullable=False),
-    sa.Column("partition_key", sa.Text, nullable=False),
-    sa.Column("status", sa.Text, nullable=False),
-    sa.Column("last_success_ms", sa.BigInteger),
-    sa.Column("lag_ms", sa.BigInteger),
-    sa.Column("items_seen", sa.BigInteger),
-    sa.Column("items_expected", sa.BigInteger),
-    sa.Column("completeness_micros", sa.BigInteger),
-    sa.Column("degraded_reason", sa.Text),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=_now()),
-    sa.UniqueConstraint(
-        "check_name", "partition_key", name="uq_pipeline_check_check_name_partition_key"
+    *columns(sa.Text, "check_name", "partition_key", "status"),
+    *columns(sa.Text, "mode", default="'LIVE'"),
+    *columns(sa.BigInteger, "last_success_ms", "lag_ms", "items_seen", nullable=True),
+    *columns(sa.BigInteger, "items_expected", "completeness_micros", nullable=True),
+    *columns(sa.Text, "degraded_reason", nullable=True),
+    *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
+    *columns(sa.BigInteger, "observed_at_ms"),
+    unique(
+        "uq_pipeline_check_check_name_partition_key_observed_at_ms",
+        "check_name partition_key observed_at_ms",
     ),
 )
-_add_non_negative_check(pipeline_check, "lag_ms")
-_add_range_check(pipeline_check, "completeness_micros", 0, _MICROS_PER_SHARE)
+add_non_negative_check(pipeline_check, "lag_ms")
+add_range_check(pipeline_check, "completeness_micros", 0, _MICROS_PER_SHARE)
+add_enum_check(pipeline_check, "mode", tuple(member.value for member in enums.PipelineMode))
+sa.Index(
+    "ix_pipeline_check_check_name_observed_at_ms",
+    pipeline_check.c.check_name,
+    sa.desc(pipeline_check.c.observed_at_ms),
+)
+ingest_checkpoint = declare(
+    "ingest_checkpoint",
+    *columns(sa.Text, "venue", "endpoint", "canonical_query"),
+    *columns(sa.Text, "cursor", "last_fingerprint", nullable=True),
+    *columns(sa.BigInteger, "pages", default="0"),
+    *columns(sa.BigInteger, "updated_at_ms"),
+    *columns(sa.BigInteger, "completed_at_ms", nullable=True),
+    sa.PrimaryKeyConstraint("venue", "endpoint", "canonical_query", name="pk_ingest_checkpoint"),
+)
+add_non_negative_check(ingest_checkpoint, "pages", "updated_at_ms", "completed_at_ms")

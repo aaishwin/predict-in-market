@@ -10,7 +10,7 @@ import pytest
 
 from pme.contracts import MarketVersion, ReasonCode, Refusal
 from pme.platform.clock import FakeClock
-from pme.platform.pagination import Done, ExhaustedReason
+from pme.platform.pagination import Done, ExhaustedReason, canonical_query
 from pme.platform.retry import RetryPolicy
 from pme.venues.polymarket.client import PolymarketClient
 from pme.venues.polymarket.gamma import (
@@ -119,7 +119,7 @@ def test_the_keyset_walk_crosses_offset_2000_and_ends_on_the_terminal_page() -> 
     total = 21
 
     def handler(request: httpx.Request) -> httpx.Response:
-        cursor = request.url.params.get("cursor")
+        cursor = request.url.params.get("after_cursor")
         index = 0 if cursor is None else int(cursor.removeprefix("c"))
         if index == total - 1:
             return httpx.Response(200, json=terminal)
@@ -133,8 +133,10 @@ def test_the_keyset_walk_crosses_offset_2000_and_ends_on_the_terminal_page() -> 
     pages = wire.result
 
     assert len(pages) == total
-    for filled in pages[:-1]:
+    for index, filled in enumerate(pages[:-1]):
         assert filled.terminal is None
+        assert filled.ids == (f"p{index}-0", f"p{index}-1")
+        assert filled.next_cursor == f"c{index + 1}"
     last = pages[-1]
     assert isinstance(last.terminal, Done)
     assert last.terminal.exhausted_reason is ExhaustedReason.CURSOR_EMPTY
@@ -142,10 +144,11 @@ def test_the_keyset_walk_crosses_offset_2000_and_ends_on_the_terminal_page() -> 
         terminal["markets"][0]["id"]
     ]
 
-    cursors = [request.url.params.get("cursor") for request in wire.seen]
+    cursors = [request.url.params.get("after_cursor") for request in wire.seen]
     assert cursors == [None] + [f"c{index}" for index in range(1, total)]
     for request in wire.seen:
         assert request.url.path == GAMMA_MARKETS_KEYSET.name == "/markets/keyset"
+        assert "cursor" not in request.url.params
         assert "offset" not in request.url.params
         assert request.url.params["limit"] == "100"
         assert "active" not in request.url.params
@@ -172,7 +175,7 @@ def test_an_empty_page_with_a_cursor_does_not_end_the_walk() -> None:
     terminal = fixture("gamma_markets_keyset_terminal_200.json")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.params.get("cursor"):
+        if request.url.params.get("after_cursor"):
             return httpx.Response(200, json=terminal)
         return httpx.Response(200, json={"markets": [], "next_cursor": "c1"})
 
@@ -210,7 +213,7 @@ def test_a_non_object_element_refuses_only_itself() -> None:
     body = {"markets": [None, "text", 42, [], good], "next_cursor": "c1"}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.params.get("cursor"):
+        if request.url.params.get("after_cursor"):
             return httpx.Response(200, json=terminal)
         return httpx.Response(200, json=body)
 
@@ -276,6 +279,30 @@ def test_an_offset_above_the_cap_is_refused_before_a_socket_opens() -> None:
 def test_a_negative_offset_is_refused_locally_too() -> None:
     with pytest.raises(ValueError, match="offset"):
         run(never, lambda client, clock: list_markets(client, clock=clock, offset=-1))
+
+
+@pytest.mark.parametrize("closed", ["true", "false", 1, 0, "yes"])
+def test_a_closed_filter_that_is_not_a_json_boolean_is_refused_locally(
+    closed: object,
+) -> None:
+    with pytest.raises(ValueError, match="closed is a JSON boolean filter"):
+        run(
+            never,
+            lambda client, clock: list_markets(
+                client,
+                clock=clock,
+                closed=closed,  # type: ignore[arg-type]
+            ),
+        )
+
+
+def test_a_false_closed_filter_is_sent_as_the_literal_false_with_no_limit() -> None:
+    wire = run(
+        lambda request: httpx.Response(200, json=fixture("gamma_markets_200.json")),
+        lambda client, clock: list_markets(client, clock=clock, closed=False),
+    )
+
+    assert dict(wire.seen[0].url.params) == {"offset": "0", "closed": "false"}
 
 
 def test_the_offset_page_sends_closed_and_never_the_dropped_state_filters() -> None:
@@ -351,7 +378,7 @@ def test_the_events_walk_parses_each_event_and_flattens_its_markets() -> None:
     last = {"events": [{**event, "id": "30829"}]}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=last if request.url.params.get("cursor") else first)
+        return httpx.Response(200, json=last if request.url.params.get("after_cursor") else first)
 
     wire = run(handler, collect_events)
     pages = wire.result
@@ -361,5 +388,40 @@ def test_the_events_walk_parses_each_event_and_flattens_its_markets() -> None:
     assert pages[0].terminal is None
     assert isinstance(pages[0].events[0], PolymarketEvent)
     assert len(pages[0].markets) == len(event["markets"])
+    assert pages[0].ids == (event["id"],)
+    assert pages[0].next_cursor == "e1"
     assert isinstance(pages[1].terminal, Done)
     assert pages[1].events[0].event_id == "30829"
+    assert pages[1].next_cursor is None
+
+
+def test_a_resumed_walk_sends_the_saved_cursor_as_after_cursor() -> None:
+    markets = fixture("gamma_markets_keyset_200.json")["markets"]
+    first = {"markets": [{**markets[0], "id": "r1"}], "next_cursor": "c-next"}
+    last = {"markets": [{**markets[1], "id": "r2"}]}
+
+    async def resumed(client: PolymarketClient, clock: FakeClock) -> list[MarketPage]:
+        return [page async for page in list_markets_keyset(client, clock=clock, cursor="saved")]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("after_cursor")
+        if cursor == "saved":
+            return httpx.Response(200, json=first)
+        if cursor == "c-next":
+            return httpx.Response(200, json=last)
+        raise AssertionError(f"unexpected after_cursor {cursor!r}")
+
+    wire = run(handler, resumed)
+    pages = wire.result
+
+    assert [request.url.params.get("after_cursor") for request in wire.seen] == [
+        "saved",
+        "c-next",
+    ]
+    assert all("cursor" not in request.url.params for request in wire.seen)
+    assert [page.ids for page in pages] == [("r1",), ("r2",)]
+    assert [page.next_cursor for page in pages] == ["c-next", None]
+    assert isinstance(pages[-1].terminal, Done)
+    assert canonical_query({"limit": "100", "after_cursor": "saved"}, drop=("after_cursor",)) == (
+        "limit=100"
+    )

@@ -1,5 +1,4 @@
 import functools
-import inspect
 import os
 import re
 import subprocess
@@ -105,7 +104,7 @@ def test_metrics_module_declares_every_anchor_metric(metric_name: str) -> None:
     assert isinstance(declared, Counter | Gauge | Histogram), f"{metric_name} undeclared"
 
 
-def _registered_sample_names() -> set[str]:
+def registered_sample_names() -> set[str]:
     return {sample.name for metric in REGISTRY.collect() for sample in metric.samples}
 
 
@@ -113,7 +112,7 @@ def _registered_sample_names() -> set[str]:
 def test_bronze_writer_gauges_exist_in_the_default_registry(metric_name: str) -> None:
     declared = getattr(metrics_module, metric_name, None)
     assert isinstance(declared, Gauge), f"{metric_name} undeclared"
-    assert metric_name in _registered_sample_names(), f"{metric_name} not registered"
+    assert metric_name in registered_sample_names(), f"{metric_name} not registered"
 
     label_sets = [
         dict(sample.labels)
@@ -140,7 +139,7 @@ def test_every_bronze_metric_the_rules_name_is_declared() -> None:
     assert not undeclared, f"alerts.yml reads undeclared metric(s): {undeclared}"
 
 
-def _route_labels() -> list[str]:
+def route_labels() -> list[str]:
     labels: list[str] = []
     for metric in REGISTRY.collect():
         for sample in metric.samples:
@@ -156,13 +155,13 @@ def test_a_guessed_url_does_not_become_a_metric_label() -> None:
     for path in guessed:
         assert client.get(path).status_code == 404
 
-    labels = _route_labels()
+    labels = route_labels()
     for path in guessed:
         assert path not in labels, f"the raw path {path!r} became a metric label"
     assert "unmatched" in labels, labels
 
 
-def _method_labels() -> list[str]:
+def method_labels() -> list[str]:
     labels: list[str] = []
     for metric in REGISTRY.collect():
         for sample in metric.samples:
@@ -177,13 +176,8 @@ def test_an_invented_http_verb_does_not_become_a_metric_label() -> None:
     response = TestClient(app).request(verb, "/healthz")
     assert response.status_code == 405
 
-    labels = _method_labels()
+    labels = method_labels()
     assert verb not in labels, f"the invented verb {verb!r} became a metric label"
     assert "other" in labels, labels
     assert TestClient(app).get("/healthz").status_code == 200
-    assert "GET" in _method_labels(), labels
-
-
-def test_start_metrics_server_takes_a_port() -> None:
-    assert callable(metrics_module.start_metrics_server)
-    assert "port" in inspect.signature(metrics_module.start_metrics_server).parameters
+    assert "GET" in method_labels(), labels

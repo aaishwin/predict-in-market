@@ -12,10 +12,12 @@ from pme.bronze.segment import (
     Segment,
     frames_to_frame,
     is_plausible_ts_recv_ms,
+    partition_of,
     segment_row,
     segment_ts_bounds,
     sidecar_from_json,
     sidecar_json,
+    split_by_partition,
 )
 
 EXPECTED_SCHEMA = [
@@ -256,7 +258,7 @@ def test_sidecar_round_trips_null_bounds() -> None:
     assert sidecar_from_json(sidecar_json(empty)) == empty
 
 
-def _mutated(**changes: object) -> str:
+def mutated(**changes: object) -> str:
     payload = json.loads(sidecar_json(segment()))
     for key, value in changes.items():
         if value is _REMOVE:
@@ -278,27 +280,96 @@ _REMOVE = _Remove()
     [
         ("not json", "not JSON"),
         ("[]", "must be a JSON object"),
-        (_mutated(venue=_REMOVE), "missing=\\['venue'\\]"),
-        (_mutated(extra=1), "unknown=\\['extra'\\]"),
-        (_mutated(venue=""), "venue must be a non-empty string"),
-        (_mutated(dt="2026-02-30"), "dt is not an ISO date"),
-        (_mutated(dt="not-a-date"), "dt is not an ISO date"),
-        (_mutated(dt=20261201), "dt must be a non-empty string"),
-        (_mutated(hour=24), "hour must be <= 23"),
-        (_mutated(hour=-1), "hour must be >= 0"),
-        (_mutated(hour="9"), "hour must be an integer"),
-        (_mutated(hour=True), "hour must be an integer"),
-        (_mutated(epoch=-1), "epoch must be >= 0"),
-        (_mutated(byte_size=-1), "byte_size must be >= 0"),
-        (_mutated(row_count="12"), "row_count must be an integer"),
-        (_mutated(first_ts_ms="1"), "first_ts_ms must be an integer"),
-        (_mutated(sha256=SHA256.upper()), "sha256 must be 64 lowercase hex"),
-        (_mutated(sha256="ab" * 31), "sha256 must be 64 lowercase hex"),
-        (_mutated(sha256="zz" * 32), "sha256 must be 64 lowercase hex"),
-        (_mutated(sha256=None), "sha256 must be a non-empty string"),
-        (_mutated(object_key=""), "object_key must be a non-empty string"),
+        (mutated(venue=_REMOVE), "missing=\\['venue'\\]"),
+        (mutated(extra=1), "unknown=\\['extra'\\]"),
+        (mutated(venue=""), "venue must be a non-empty string"),
+        (mutated(dt="2026-02-30"), "dt is not an ISO date"),
+        (mutated(dt="not-a-date"), "dt is not an ISO date"),
+        (mutated(dt=20261201), "dt must be a non-empty string"),
+        (mutated(hour=24), "hour must be <= 23"),
+        (mutated(hour=-1), "hour must be >= 0"),
+        (mutated(hour="9"), "hour must be an integer"),
+        (mutated(hour=True), "hour must be an integer"),
+        (mutated(epoch=-1), "epoch must be >= 0"),
+        (mutated(byte_size=-1), "byte_size must be >= 0"),
+        (mutated(row_count="12"), "row_count must be an integer"),
+        (mutated(first_ts_ms="1"), "first_ts_ms must be an integer"),
+        (mutated(sha256=SHA256.upper()), "sha256 must be 64 lowercase hex"),
+        (mutated(sha256="ab" * 31), "sha256 must be 64 lowercase hex"),
+        (mutated(sha256="zz" * 32), "sha256 must be 64 lowercase hex"),
+        (mutated(sha256=None), "sha256 must be a non-empty string"),
+        (mutated(object_key=""), "object_key must be a non-empty string"),
     ],
 )
 def test_sidecar_from_json_rejects_malformed(text: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         sidecar_from_json(text)
+
+
+DAY_START_MS = 1_700_000_000_000 - (22 * 3_600_000 + 13 * 60_000 + 20_000)
+
+
+def test_partition_of_a_frame_is_its_day_hour_and_connection_epoch() -> None:
+    assert partition_of(frame()) == (date(2023, 11, 14), 22, 3)
+
+
+def test_partition_of_splits_on_the_hour_and_the_day_boundary() -> None:
+    assert partition_of(frame(ts_recv_ms=DAY_START_MS)) == (date(2023, 11, 14), 0, 3)
+    assert partition_of(frame(ts_recv_ms=DAY_START_MS + 22 * 3_600_000 + 3_599_999)) == (
+        date(2023, 11, 14),
+        22,
+        3,
+    )
+    assert partition_of(frame(ts_recv_ms=DAY_START_MS + 23 * 3_600_000)) == (
+        date(2023, 11, 14),
+        23,
+        3,
+    )
+    assert partition_of(frame(ts_recv_ms=DAY_START_MS + 86_400_000)) == (
+        date(2023, 11, 15),
+        0,
+        3,
+    )
+
+
+def test_partition_of_includes_the_connection_epoch() -> None:
+    assert partition_of(frame(conn_epoch=1)) != partition_of(frame(conn_epoch=2))
+
+
+def test_split_by_partition_of_an_empty_sequence_is_empty() -> None:
+    assert split_by_partition([]) == []
+
+
+def test_split_by_partition_keeps_a_single_frame_in_one_run() -> None:
+    item = frame()
+
+    assert split_by_partition([item]) == [[item]]
+
+
+def test_split_by_partition_merges_consecutive_frames_of_one_partition() -> None:
+    first = frame(market_id="a")
+    second = frame(market_id="b", ts_recv_ms=1_700_000_000_001)
+
+    assert split_by_partition([first, second]) == [[first, second]]
+
+
+def test_split_by_partition_keeps_non_consecutive_frames_of_one_partition_separate() -> None:
+    first = frame(market_id="a")
+    other = frame(market_id="o", conn_epoch=4)
+    last = frame(market_id="c", ts_recv_ms=1_700_000_000_002)
+    assert partition_of(first) == partition_of(last)
+
+    runs = split_by_partition([first, other, last])
+
+    assert runs == [[first], [other], [last]]
+
+
+def test_split_by_partition_splits_on_a_day_boundary_and_an_epoch_change() -> None:
+    base = frame(market_id="a", conn_epoch=1)
+    midnight = frame(market_id="b", ts_recv_ms=DAY_START_MS + 86_400_000, conn_epoch=1)
+    after_epoch = frame(market_id="c", ts_recv_ms=DAY_START_MS + 86_400_001, conn_epoch=2)
+
+    runs = split_by_partition([base, midnight, after_epoch])
+
+    assert [[item.market_id for item in run] for run in runs] == [["a"], ["b"], ["c"]]
+    assert all(len(run) == 1 for run in runs)

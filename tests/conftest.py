@@ -14,7 +14,7 @@ PROBE_TIMEOUT_S = 0.3
 SERVICE_PORTS = {"postgres": 5432, "redis": 6379}
 
 
-def _reachable(port: int) -> bool:
+def reachable(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=PROBE_TIMEOUT_S):
             return True
@@ -23,7 +23,7 @@ def _reachable(port: int) -> bool:
 
 
 def missing_services() -> list[str]:
-    return [name for name, port in SERVICE_PORTS.items() if not _reachable(port)]
+    return [name for name, port in SERVICE_PORTS.items() if not reachable(port)]
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import ast
 import re
 import time
@@ -21,6 +19,7 @@ from pme.contracts.enums import (
     Comparator,
     GroupRole,
     MarketStatus,
+    PipelineMode,
     QtyBasis,
     ReasonCode,
 )
@@ -62,15 +61,16 @@ ENUM_COLUMNS: tuple[tuple[str, str, Any], ...] = (
     ("book_snapshot_index", "source", BookSource),
     ("trade", "qty_basis", QtyBasis),
     ("trade", "taker_side", TakerSide),
+    ("pipeline_check", "mode", PipelineMode),
 )
 
 
-def _revisions(conn: psycopg.Connection[Any]) -> tuple[str, ...]:
+def revisions(conn: psycopg.Connection[Any]) -> tuple[str, ...]:
     rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
     return tuple(sorted(str(row[0]) for row in rows))
 
 
-def _tables(conn: psycopg.Connection[Any]) -> tuple[str, ...]:
+def tables(conn: psycopg.Connection[Any]) -> tuple[str, ...]:
     rows = conn.execute(
         "SELECT relname FROM pg_class "
         "WHERE relkind IN ('r', 'p') AND relnamespace = 'public'::regnamespace"
@@ -78,12 +78,12 @@ def _tables(conn: psycopg.Connection[Any]) -> tuple[str, ...]:
     return tuple(sorted(str(row[0]) for row in rows))
 
 
-def _extensions(conn: psycopg.Connection[Any]) -> tuple[str, ...]:
+def extensions(conn: psycopg.Connection[Any]) -> tuple[str, ...]:
     rows = conn.execute("SELECT extname FROM pg_extension WHERE extname <> 'plpgsql'").fetchall()
     return tuple(sorted(str(row[0]) for row in rows))
 
 
-def _children(conn: psycopg.Connection[Any], table: str) -> tuple[str, ...]:
+def children(conn: psycopg.Connection[Any], table: str) -> tuple[str, ...]:
     rows = conn.execute(
         """
         SELECT child.relname
@@ -98,52 +98,52 @@ def _children(conn: psycopg.Connection[Any], table: str) -> tuple[str, ...]:
     return tuple(str(row[0]) for row in rows)
 
 
-def _run(conn: psycopg.Connection[Any], statement: str) -> None:
+def run(conn: psycopg.Connection[Any], statement: str) -> None:
     # pi-lens-ignore: python-sql-injection
     conn.execute(cast(Any, statement))
 
 
-def _insert_version(
+def insert_version(
     conn: psycopg.Connection[Any], market_id: str, valid: str, claim_hash: str
 ) -> None:
     # pi-lens-ignore: python-sql-injection
     conn.execute(INSERT_VERSION, (market_id, valid, claim_hash))
 
 
-def _create_children(conn: psycopg.Connection[Any], table: str, starts: tuple[date, ...]) -> None:
+def create_children(conn: psycopg.Connection[Any], table: str, starts: tuple[date, ...]) -> None:
     for start in starts:
-        _run(conn, create_partition_sql(table, start))
+        run(conn, create_partition_sql(table, start))
 
 
-def _drop_children(conn: psycopg.Connection[Any], starts: tuple[date, ...]) -> None:
+def drop_children(conn: psycopg.Connection[Any], starts: tuple[date, ...]) -> None:
     for start in starts:
         child = child_name("trade", start)
         existing = conn.execute("SELECT to_regclass(%s)", (child,)).fetchone()
         if existing is not None and existing[0] is not None:
-            _run(conn, detach_sql(child))
-            _run(conn, drop_sql(child))
+            run(conn, detach_sql(child))
+            run(conn, drop_sql(child))
 
 
-def _relation_names(node: Any) -> set[str]:
+def relation_names(node: Any) -> set[str]:
     if isinstance(node, dict):
         found = {
             value
             for key, value in node.items()
             if key == "Relation Name" and isinstance(value, str)
         }
-        return found | set().union(*(_relation_names(value) for value in node.values()))
+        return found | set().union(*(relation_names(value) for value in node.values()))
     if isinstance(node, list):
-        return set().union(*(_relation_names(value) for value in node))
+        return set().union(*(relation_names(value) for value in node))
     return set()
 
 
-def _values(spec: Any) -> set[str]:
+def values(spec: Any) -> set[str]:
     if isinstance(spec, type) and issubclass(spec, StrEnum):
         return {member.value for member in spec}
     return {str(argument) for argument in typing.get_args(spec)}
 
 
-def _live_check_literals(conn: psycopg.Connection[Any], table: str, column: str) -> set[str]:
+def live_check_literals(conn: psycopg.Connection[Any], table: str, column: str) -> set[str]:
     name = f"{table}_{column}_check"
     row = conn.execute(
         "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
@@ -154,7 +154,7 @@ def _live_check_literals(conn: psycopg.Connection[Any], table: str, column: str)
     return set(re.findall(r"'([^']*)'", str(row[0])))
 
 
-def _dotted(node: ast.expr) -> str:
+def dotted(node: ast.expr) -> str:
     parts: list[str] = []
     current: ast.expr = node
     while isinstance(current, ast.Attribute):
@@ -169,7 +169,7 @@ def _dotted(node: ast.expr) -> str:
 @pytest.mark.postgres
 def test_a_second_upgrade_head_changes_nothing(scratch_db: Any) -> None:
     with scratch_db.connection() as conn:
-        before = (_revisions(conn), _tables(conn))
+        before = (revisions(conn), tables(conn))
     assert before[0] != ()
     assert before[1] == tuple(sorted({*metadata.tables, "alembic_version"}))
 
@@ -177,7 +177,7 @@ def test_a_second_upgrade_head_changes_nothing(scratch_db: Any) -> None:
     assert second.returncode == 0, second.stdout + second.stderr
 
     with scratch_db.connection() as conn:
-        after = (_revisions(conn), _tables(conn))
+        after = (revisions(conn), tables(conn))
     assert after == before
 
 
@@ -187,15 +187,15 @@ def test_downgrade_to_base_then_upgrade_head_keeps_btree_gist(scratch_db: Any) -
     down = scratch_db.alembic("downgrade", "base")
     assert down.returncode == 0, down.stdout + down.stderr
     with scratch_db.connection() as conn:
-        assert _revisions(conn) == ()
-        assert _tables(conn) == ("alembic_version",)
-        assert _extensions(conn) == ("btree_gist",)
+        assert revisions(conn) == ()
+        assert tables(conn) == ("alembic_version",)
+        assert extensions(conn) == ("btree_gist",)
 
     up = scratch_db.alembic("upgrade", "head")
     assert up.returncode == 0, up.stdout + up.stderr
     with scratch_db.connection() as conn:
-        assert _extensions(conn) == ("btree_gist",)
-        assert _tables(conn) == tuple(sorted({*metadata.tables, "alembic_version"}))
+        assert extensions(conn) == ("btree_gist",)
+        assert tables(conn) == tuple(sorted({*metadata.tables, "alembic_version"}))
 
 
 @pytest.mark.integration
@@ -211,11 +211,11 @@ def test_an_overlapping_version_is_rejected_while_a_touching_range_is_accepted(
             (market_id,),
         )
         try:
-            _insert_version(conn, market_id, "[2026-01-01,2026-02-01)", "hash_a")
+            insert_version(conn, market_id, "[2026-01-01,2026-02-01)", "hash_a")
             with pytest.raises(psycopg.errors.ExclusionViolation) as rejected:
-                _insert_version(conn, market_id, "[2026-01-15,2026-03-01)", "hash_b")
+                insert_version(conn, market_id, "[2026-01-15,2026-03-01)", "hash_b")
             assert rejected.value.sqlstate == "23P01"
-            _insert_version(conn, market_id, "[2026-02-01,2026-03-01)", "hash_c")
+            insert_version(conn, market_id, "[2026-02-01,2026-03-01)", "hash_c")
             rows = conn.execute(
                 "SELECT claim_hash FROM market_version WHERE market_id = %s ORDER BY lower(valid)",
                 (market_id,),
@@ -238,7 +238,7 @@ def test_a_version_range_with_an_inclusive_upper_bound_is_rejected(scratch_db: A
         )
         try:
             with pytest.raises(psycopg.errors.CheckViolation) as rejected:
-                _insert_version(conn, market_id, "[2026-01-01,2026-02-01]", "hash_x")
+                insert_version(conn, market_id, "[2026-01-01,2026-02-01]", "hash_x")
             assert rejected.value.sqlstate == "23514"
         finally:
             conn.execute("DELETE FROM market_version WHERE market_id = %s", (market_id,))
@@ -250,34 +250,34 @@ def test_a_version_range_with_an_inclusive_upper_bound_is_rejected(scratch_db: A
 def test_a_window_query_prunes_to_exactly_one_partition(scratch_db: Any) -> None:
     starts = (date(2026, 3, 1), date(2026, 3, 2))
     with scratch_db.connection() as conn:
-        _create_children(conn, "trade", starts)
+        create_children(conn, "trade", starts)
         try:
-            assert _children(conn, "trade") == ("trade_2026_03_01", "trade_2026_03_02")
+            assert children(conn, "trade") == ("trade_2026_03_01", "trade_2026_03_02")
             plan = conn.execute(
                 "EXPLAIN (FORMAT JSON) SELECT venue, market_id FROM trade "
                 "WHERE dt = DATE '2026-03-02'"
             ).fetchone()[0]
         finally:
-            _drop_children(conn, starts)
-    assert _relation_names(plan) == {"trade_2026_03_02"}
+            drop_children(conn, starts)
+    assert relation_names(plan) == {"trade_2026_03_02"}
 
 
 @pytest.mark.integration
 @pytest.mark.postgres
 def test_alembic_check_is_empty_with_a_fresh_partition_child(scratch_db: Any) -> None:
     with scratch_db.connection() as conn:
-        _create_children(conn, "trade", (date(2026, 3, 2),))
-        _create_children(conn, "raw_segment", (date(2026, 3, 1),))
+        create_children(conn, "trade", (date(2026, 3, 2),))
+        create_children(conn, "raw_segment", (date(2026, 3, 1),))
         try:
-            assert _children(conn, "trade") == ("trade_2026_03_02",)
-            assert _children(conn, "raw_segment") == ("raw_segment_2026_03",)
+            assert children(conn, "trade") == ("trade_2026_03_02",)
+            assert children(conn, "raw_segment") == ("raw_segment_2026_03",)
             check = scratch_db.alembic("check")
             assert check.returncode == 0, check.stdout + check.stderr
         finally:
-            _drop_children(conn, (date(2026, 3, 2),))
+            drop_children(conn, (date(2026, 3, 2),))
             child = child_name("raw_segment", date(2026, 3, 1))
-            _run(conn, detach_sql(child))
-            _run(conn, drop_sql(child))
+            run(conn, detach_sql(child))
+            run(conn, drop_sql(child))
 
 
 @pytest.mark.integration
@@ -285,9 +285,9 @@ def test_alembic_check_is_empty_with_a_fresh_partition_child(scratch_db: Any) ->
 def test_partition_maintenance_is_idempotent(scratch_db: Any) -> None:
     with scratch_db.connection() as conn:
         first = partition_maintenance(conn, now=NOW)
-        after_first = {table: _children(conn, table) for table in PARTITIONED}
+        after_first = {table: children(conn, table) for table in PARTITIONED}
         second = partition_maintenance(conn, now=NOW)
-        after_second = {table: _children(conn, table) for table in PARTITIONED}
+        after_second = {table: children(conn, table) for table in PARTITIONED}
 
     assert first.skipped is False
     assert first.created == (
@@ -343,9 +343,9 @@ def test_lock_timeout_aborts_maintenance_instead_of_queueing(scratch_db: Any) ->
 def test_every_enum_check_on_the_live_schema_matches_its_python_enum(scratch_db: Any) -> None:
     with scratch_db.connection() as conn:
         for table, column, spec in ENUM_COLUMNS:
-            actual = _live_check_literals(conn, table, column)
-            assert actual == _values(spec), (
-                f"{table}.{column}: live {sorted(actual)} != enum {sorted(_values(spec))}"
+            actual = live_check_literals(conn, table, column)
+            assert actual == values(spec), (
+                f"{table}.{column}: live {sorted(actual)} != enum {sorted(values(spec))}"
             )
 
 
@@ -371,7 +371,7 @@ def test_no_revision_drops_a_table_outside_the_metadata() -> None:
     for path in revisions:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or _dotted(node.func) not in {
+            if not isinstance(node, ast.Call) or dotted(node.func) not in {
                 "op.drop_table",
                 "op.drop_column",
             }:
@@ -383,7 +383,7 @@ def test_no_revision_drops_a_table_outside_the_metadata() -> None:
                 continue
             calls += 1
             if first.value not in destinations:
-                offenders.append(f"{path.name}: {_dotted(node.func)}({first.value!r})")
+                offenders.append(f"{path.name}: {dotted(node.func)}({first.value!r})")
     assert offenders == []
     assert revisions, "no revision files were found, so this gate proves nothing"
     assert calls > 0, "the scan found no drop calls, so this gate proves nothing"
@@ -415,17 +415,17 @@ def test_every_unique_on_a_partitioned_parent_lists_dt(scratch_db: Any) -> None:
     missing = {
         str(name): str(definition)
         for name, definition in rows
-        if "dt" not in _unique_columns(str(definition))
+        if "dt" not in unique_columns(str(definition))
     }
     assert missing == {}
 
 
-def _unique_columns(definition: str) -> tuple[str, ...]:
+def unique_columns(definition: str) -> tuple[str, ...]:
     inner = definition.partition("(")[2].rpartition(")")[0]
     return tuple(part.strip() for part in inner.split(","))
 
 
-def _module_constants(path: Path) -> dict[str, str]:
+def module_constants(path: Path) -> dict[str, str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     values: dict[str, str] = {}
     for node in tree.body:
@@ -443,7 +443,7 @@ def _module_constants(path: Path) -> dict[str, str]:
     return values
 
 
-def _revision_header(path: Path) -> dict[str, object]:
+def revision_header(path: Path) -> dict[str, object]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     header: dict[str, object] = {}
     for node in tree.body:
@@ -457,8 +457,8 @@ def _revision_header(path: Path) -> dict[str, object]:
     return header
 
 
-def _executed_constants(path: Path, function: str) -> tuple[str, ...]:
-    constants = _module_constants(path)
+def executed_constants(path: Path, function: str) -> tuple[str, ...]:
+    constants = module_constants(path)
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in tree.body:
         if not isinstance(node, ast.FunctionDef) or node.name != function:
@@ -480,27 +480,106 @@ def _executed_constants(path: Path, function: str) -> tuple[str, ...]:
     raise AssertionError(f"{path.name} has no {function}()")
 
 
-def test_the_revision_chain_is_linear_and_ends_at_0003() -> None:
+def test_the_revision_chain_is_linear_and_ends_at_0004() -> None:
     headers: dict[str, dict[str, Any]] = {
-        path.name: _revision_header(path) for path in sorted(VERSIONS.glob("*.py"))
+        path.name: revision_header(path) for path in sorted(VERSIONS.glob("*.py"))
     }
     by_revision: dict[str, tuple[str, dict[str, Any]]] = {
         str(header["revision"]): (name, header) for name, header in headers.items()
     }
 
-    assert set(by_revision) == {"0001", "0002", "0003"}
+    assert set(by_revision) == {"0001", "0002", "0003", "0004"}
     assert by_revision["0001"][1]["down_revision"] is None
     assert by_revision["0002"][1]["down_revision"] == "0001"
     assert by_revision["0003"][1]["down_revision"] == "0002"
+    assert by_revision["0004"][1]["down_revision"] == "0003"
 
     referenced = {header["down_revision"] for header in headers.values()}
     heads = set(by_revision) - referenced
-    assert heads == {"0003"}, f"expected exactly one head (0003), found {sorted(heads)}"
+    assert heads == {"0004"}, f"expected exactly one head (0004), found {sorted(heads)}"
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_downgrade_to_0003_then_upgrade_head_succeeds(scratch_db: Any) -> None:
+    down = scratch_db.alembic("downgrade", "0003")
+    assert down.returncode == 0, down.stdout + down.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0003",)
+        assert "ingest_checkpoint" not in tables(conn)
+    up = scratch_db.alembic("upgrade", "head")
+    assert up.returncode == 0, up.stdout + up.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0004",)
+        assert "ingest_checkpoint" in tables(conn)
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_0004_backfills_observed_at_ms_and_mode_for_existing_rows(scratch_db: Any) -> None:
+    marker = "probe_0004_backfill"
+    down = scratch_db.alembic("downgrade", "0003")
+    assert down.returncode == 0, down.stdout + down.stderr
+    try:
+        with scratch_db.connection() as conn:
+            conn.execute(
+                "INSERT INTO pipeline_check (check_name, partition_key, status, created_at) "
+                "VALUES (%s, 'probe', 'OK', TIMESTAMPTZ '2026-01-02 03:04:05.678+00')",
+                (marker,),
+            )
+        up = scratch_db.alembic("upgrade", "head")
+        assert up.returncode == 0, up.stdout + up.stderr
+        with scratch_db.connection() as conn:
+            row = conn.execute(
+                "SELECT observed_at_ms, mode, "
+                "(extract(epoch from created_at) * 1000)::bigint "
+                "FROM pipeline_check WHERE check_name = %s",
+                (marker,),
+            ).fetchone()
+            assert row is not None
+            observed_at_ms, mode, expected = row
+            assert observed_at_ms == expected
+            assert mode == "LIVE"
+            not_null = conn.execute(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'pipeline_check' AND column_name = 'observed_at_ms' "
+                "AND is_nullable = 'NO'"
+            ).fetchone()
+            assert not_null == (1,)
+    finally:
+        with scratch_db.connection() as conn:
+            conn.execute("DELETE FROM pipeline_check WHERE check_name = %s", (marker,))
+        restored = scratch_db.alembic("upgrade", "head")
+        assert restored.returncode == 0, restored.stdout + restored.stderr
+
+
+def test_0004_adds_the_mode_check_under_the_name_the_metadata_builds() -> None:
+    revision = VERSIONS / "0004_pipeline_check_and_ingest_checkpoint.py"
+    upgrade = executed_constants(revision, "upgrade")
+    add = next(
+        statement
+        for statement in upgrade
+        if "ADD CONSTRAINT" in statement and " CHECK (" in statement
+    )
+
+    match = re.search(r"ADD CONSTRAINT (\S+) CHECK \((.*)\)$", add)
+    assert match is not None, f"cannot read the ADD CONSTRAINT statement: {add!r}"
+    name, condition = match.group(1), match.group(2)
+
+    declared = {
+        str(constraint.name): str(constraint.sqltext)
+        for constraint in metadata.tables["pipeline_check"].constraints
+        if isinstance(constraint, sa.CheckConstraint)
+    }
+    assert name in declared, f"0004 creates {name}, which the metadata does not declare"
+    assert condition == declared[name], (
+        f"0004 checks {condition!r} but the metadata checks {declared[name]!r}"
+    )
 
 
 def test_0003_adds_the_check_under_the_name_the_metadata_builds() -> None:
     revision = VERSIONS / "0003_age_basis_and_sha256_checks.py"
-    upgrade = _executed_constants(revision, "upgrade")
+    upgrade = executed_constants(revision, "upgrade")
     add = next(statement for statement in upgrade if "ADD CONSTRAINT" in statement)
 
     match = re.search(r"ADD CONSTRAINT (\S+) CHECK \((.*)\)$", add)
@@ -525,7 +604,7 @@ def test_0003_sets_the_default_the_metadata_declares() -> None:
     assert declared_default == "'VENUE'", declared_default
 
     revision = VERSIONS / "0003_age_basis_and_sha256_checks.py"
-    upgrade = _executed_constants(revision, "upgrade")
+    upgrade = executed_constants(revision, "upgrade")
     set_default = next(
         statement
         for statement in upgrade
@@ -555,8 +634,8 @@ def test_0003_downgrade_is_the_exact_inverse_of_upgrade() -> None:
     )
 
     revision = VERSIONS / "0003_age_basis_and_sha256_checks.py"
-    upgrade = _executed_constants(revision, "upgrade")
-    downgrade = _executed_constants(revision, "downgrade")
+    upgrade = executed_constants(revision, "upgrade")
+    downgrade = executed_constants(revision, "downgrade")
 
     added = next(statement for statement in upgrade if "ADD CONSTRAINT" in statement)
     dropped = next(statement for statement in downgrade if "DROP CONSTRAINT" in statement)
@@ -581,9 +660,7 @@ def test_0003_downgrade_is_the_exact_inverse_of_upgrade() -> None:
 
 def test_0003_uses_only_statement_forms_postgresql_accepts() -> None:
     revision = VERSIONS / "0003_age_basis_and_sha256_checks.py"
-    statements = _executed_constants(revision, "upgrade") + _executed_constants(
-        revision, "downgrade"
-    )
+    statements = executed_constants(revision, "upgrade") + executed_constants(revision, "downgrade")
 
     for statement in statements:
         assert "CONCURRENTLY" not in statement, statement

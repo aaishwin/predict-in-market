@@ -50,7 +50,7 @@ def test_no_duplicate_exports() -> None:
     assert len(exports) == len(set(exports))
 
 
-def _pme_references(module: ast.Module) -> list[str]:
+def pme_references(module: ast.Module) -> list[str]:
     found: list[str] = []
     for node in ast.walk(module):
         if isinstance(node, ast.ImportFrom):
@@ -73,7 +73,7 @@ def test_package_imports_nothing_from_pme() -> None:
 
     for path in modules:
         tree = ast.parse(path.read_text(), filename=str(path))
-        references = _pme_references(tree)
+        references = pme_references(tree)
         if references:
             offenders[path.name] = references
 
@@ -84,14 +84,14 @@ def test_the_import_detector_fires_on_a_planted_violation() -> None:
     planted = ast.parse("from pme.store import market_version")
     relative = ast.parse("from .enums import Tier")
 
-    assert _pme_references(planted) == ["line 1: from pme.store import ..."]
-    assert _pme_references(relative) == []
+    assert pme_references(planted) == ["line 1: from pme.store import ..."]
+    assert pme_references(relative) == []
 
 
-def _annotations(annotation: Any) -> list[str]:
+def annotations(annotation: Any) -> list[str]:
     texts = [str(annotation), getattr(annotation, "__name__", "")]
     for argument in get_args(annotation):
-        texts.extend(_annotations(argument))
+        texts.extend(annotations(argument))
     return texts
 
 
@@ -104,17 +104,17 @@ def test_no_float_field_annotation(model_name: str) -> None:
     offenders = [
         f"{model_name}.{field_name}: {field.annotation}"
         for field_name, field in model.model_fields.items()
-        if any("float" in text for text in _annotations(field.annotation))
+        if any("float" in text for text in annotations(field.annotation))
     ]
 
     assert not offenders, f"float in a money path: {offenders}"
 
 
 def test_the_float_detector_sees_through_unions_and_generics() -> None:
-    assert any("float" in text for text in _annotations(float | None))
-    assert any("float" in text for text in _annotations(dict[str, float]))
-    assert not any("float" in text for text in _annotations(int | None))
-    assert not any("float" in text for text in _annotations(dict[str, int]))
+    assert any("float" in text for text in annotations(float | None))
+    assert any("float" in text for text in annotations(dict[str, float]))
+    assert not any("float" in text for text in annotations(int | None))
+    assert not any("float" in text for text in annotations(dict[str, int]))
 
 
 def test_every_model_named_by_the_contract_test_is_exported() -> None:

@@ -14,22 +14,22 @@ from pme.contracts.enums import ReasonCode
 from pme.contracts.quantity import Refusal, StrictInt
 from pme.contracts.scalars import (
     _MAX_NUMERIC_CHARS,
-    _shown,
     is_on_tick,
     parse_count_micros,
     parse_fixed,
     parse_price_micros,
     parse_venue_float,
+    shown,
 )
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
 
-class _Strict(BaseModel):
+class Strict(BaseModel):
     n: StrictInt
 
 
-def _captured_34dp_price() -> str:
+def captured_34dp_price() -> str:
     payload = json.loads((FIXTURES / "gamma_price_34dp.json").read_text())
     prices: list[str] = json.loads(payload["outcomePrices"])
     return prices[0]
@@ -42,12 +42,12 @@ def test_parse_fixed_scales_two_decimal_places() -> None:
 def test_strict_int_field_rejects_the_string_the_parser_accepts() -> None:
     bad_value: Any = "10.00"
     with pytest.raises(ValidationError):
-        _Strict(n=bad_value)
+        Strict(n=bad_value)
     assert parse_fixed("10.00", 100) == 1000
 
 
 def test_price_below_half_a_micro_refuses_instead_of_rounding_to_zero() -> None:
-    result = parse_price_micros(_captured_34dp_price())
+    result = parse_price_micros(captured_34dp_price())
     assert isinstance(result, Refusal)
     assert result.reason is ReasonCode.PRICE_BELOW_TICK
     assert "below half a micro" in result.detail
@@ -322,16 +322,16 @@ def test_an_invalid_string_within_the_bound_keeps_the_not_a_decimal_wording(text
     assert isinstance(result, Refusal)
     assert result.reason is ReasonCode.TICK_OFF_GRID
     assert result.detail == f"not a decimal: {text!r}"
-    assert _shown(text) == repr(text)
+    assert shown(text) == repr(text)
 
 
 def test_the_shown_value_is_bounded_past_the_numeric_length_limit() -> None:
     long_text = "x" * 100
 
-    shown = _shown(long_text)
+    rendered = shown(long_text)
 
-    assert shown == f"{'x' * 16!r}... (100 chars)"
-    assert long_text not in shown
-    assert _shown("x" * 64) == repr("x" * 64)
-    assert _shown("x" * 65) == f"{'x' * 16!r}... (65 chars)"
-    assert _shown("") == "''"
+    assert rendered == f"{'x' * 16!r}... (100 chars)"
+    assert long_text not in rendered
+    assert shown("x" * 64) == repr("x" * 64)
+    assert shown("x" * 65) == f"{'x' * 16!r}... (65 chars)"
+    assert shown("") == "''"

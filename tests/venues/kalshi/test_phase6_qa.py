@@ -375,7 +375,7 @@ def test_a_long_idle_does_not_bank_a_burst_above_capacity() -> None:
     async def drain_then_idle() -> float:
         await budget.acquire(TEN_TOKENS)
         clock.advance(100_000.0)
-        budget._refill()
+        budget.refill()
         return budget._tokens
 
     assert asyncio.run(drain_then_idle()) == 10.0, "idle time banked more than the bucket holds"
@@ -870,7 +870,7 @@ def test_a_lane_sum_exactly_at_the_tier_is_accepted_and_one_over_names_every_fie
     assert "200" in message and "199" in message
 
 
-async def _signed_path(base_url: str, *, signer: Signer | None = None) -> str:
+async def signed_path(base_url: str, *, signer: Signer | None = None) -> str:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -889,10 +889,10 @@ async def _signed_path(base_url: str, *, signer: Signer | None = None) -> str:
 def test_the_api_url_cannot_be_configured_without_the_prefix_every_signature_covers() -> None:
     signer = Signer("qa", ed25519.Ed25519PrivateKey.generate(), FakeClock(now=1.0))
 
-    prefixed = asyncio.run(_signed_path(BASE_URL, signer=signer))
+    prefixed = asyncio.run(signed_path(BASE_URL, signer=signer))
     assert prefixed == "/trade-api/v2/account/endpoint_costs"
 
-    prefixless = asyncio.run(_signed_path("https://api.elections.kalshi.com", signer=signer))
+    prefixless = asyncio.run(signed_path("https://api.elections.kalshi.com", signer=signer))
     assert prefixless == "/account/endpoint_costs", prefixless
     assert presign_string(TS_MS, "GET", prefixless) == "1700000000000GET/account/endpoint_costs"
 
@@ -1061,14 +1061,14 @@ def test_finding_4_partial_fixed_a_prefix_with_no_scheme_or_host_is_refused_at_i
         assert "INVALID_API_KEY_SIGNATURE" in message, message
 
     expected = "/trade-api/v2/account/endpoint_costs"
-    assert asyncio.run(_signed_path(BASE_URL)) == expected
+    assert asyncio.run(signed_path(BASE_URL)) == expected
     for neighbour in (
         "HTTPS://api.elections.kalshi.com/trade-api/v2",
         "https://api.elections.kalshi.com:443/trade-api/v2",
         f"{BASE_URL}//",
     ):
         accepted = settings_with(kalshi_api_url=neighbour).kalshi_api_url
-        assert asyncio.run(_signed_path(accepted)) == expected, neighbour
+        assert asyncio.run(signed_path(accepted)) == expected, neighbour
 
 
 def test_finding_5_every_route_changing_path_value_is_refused_before_a_request() -> None:

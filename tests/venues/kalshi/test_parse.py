@@ -1,3 +1,4 @@
+import importlib
 import json
 from collections.abc import Callable
 from decimal import Decimal
@@ -371,19 +372,19 @@ HUGE_TEXT = "9" * 10_000
 DETAIL_BOUND_CHARS = 120
 
 
-def _market_dict(**overrides: Any) -> dict[str, Any]:
+def market_dict(**overrides: Any) -> dict[str, Any]:
     return dict(fixture("markets_limit_1.json")["markets"][0], **overrides)
 
 
-def _event_dict(**overrides: Any) -> dict[str, Any]:
+def event_dict(**overrides: Any) -> dict[str, Any]:
     return dict(fixture("event_mecnet.json")["event"], **overrides)
 
 
-def _trade_dict(**overrides: Any) -> dict[str, Any]:
+def trade_dict(**overrides: Any) -> dict[str, Any]:
     return dict(fixture("trades_page.json")["trades"][1], **overrides)
 
 
-def _bounded_refusal(result: object, *, forbidden: str) -> Refusal:
+def bounded_refusal(result: object, *, forbidden: str) -> Refusal:
     assert isinstance(result, Refusal), f"expected a Refusal, got {type(result).__name__}"
     assert len(result.detail) < DETAIL_BOUND_CHARS, (
         f"the refusal detail is {len(result.detail)} chars, so it embeds the payload"
@@ -393,21 +394,21 @@ def _bounded_refusal(result: object, *, forbidden: str) -> Refusal:
 
 
 def test_a_huge_timestamp_string_refuses_with_a_bounded_detail() -> None:
-    event = _event_dict(last_updated_ts=HUGE_TEXT)
+    event = event_dict(last_updated_ts=HUGE_TEXT)
 
     result = parse_event(event, ts_recv_ms=1)
 
-    refused = _bounded_refusal(result, forbidden=HUGE_TEXT)
+    refused = bounded_refusal(result, forbidden=HUGE_TEXT)
     assert refused.reason is ReasonCode.TICK_OFF_GRID
     assert refused.detail == "timestamp is not ISO 8601"
 
 
 def test_a_structured_timestamp_names_its_type_and_never_the_value() -> None:
-    event = _event_dict(last_updated_ts={"raw": HUGE_TEXT})
+    event = event_dict(last_updated_ts={"raw": HUGE_TEXT})
 
     result = parse_event(event, ts_recv_ms=1)
 
-    refused = _bounded_refusal(result, forbidden=HUGE_TEXT)
+    refused = bounded_refusal(result, forbidden=HUGE_TEXT)
     assert refused.reason is ReasonCode.TICK_OFF_GRID
     assert refused.detail == "timestamp is a dict, not a string"
 
@@ -415,35 +416,35 @@ def test_a_structured_timestamp_names_its_type_and_never_the_value() -> None:
 REQUIRED_TEXT_CASES = [
     pytest.param(
         parse_market,
-        lambda: _market_dict(ticker={"raw": HUGE_TEXT}),
+        lambda: market_dict(ticker={"raw": HUGE_TEXT}),
         "ticker",
         {"ts_recv_ms": 1},
         id="market-ticker",
     ),
     pytest.param(
         parse_market,
-        lambda: _market_dict(status={"raw": HUGE_TEXT}),
+        lambda: market_dict(status={"raw": HUGE_TEXT}),
         "status",
         {"ts_recv_ms": 1},
         id="market-status",
     ),
     pytest.param(
         parse_event,
-        lambda: _event_dict(event_ticker={"raw": HUGE_TEXT}),
+        lambda: event_dict(event_ticker={"raw": HUGE_TEXT}),
         "event_ticker",
         {"ts_recv_ms": 1},
         id="event-ticker",
     ),
     pytest.param(
         parse_trade,
-        lambda: _trade_dict(ticker={"raw": HUGE_TEXT}),
+        lambda: trade_dict(ticker={"raw": HUGE_TEXT}),
         "ticker",
         {"ts_recv_ms": 1},
         id="trade-ticker",
     ),
     pytest.param(
         parse_trade,
-        lambda: _trade_dict(trade_id={"raw": HUGE_TEXT}),
+        lambda: trade_dict(trade_id={"raw": HUGE_TEXT}),
         "trade_id",
         {"ts_recv_ms": 1},
         id="trade-id",
@@ -460,27 +461,27 @@ def test_a_structured_field_where_text_is_required_names_the_field_not_the_value
 ) -> None:
     result = parser(make_payload(), **kwargs)
 
-    refused = _bounded_refusal(result, forbidden=HUGE_TEXT)
+    refused = bounded_refusal(result, forbidden=HUGE_TEXT)
     assert refused.reason is ReasonCode.TICK_OFF_GRID
     assert refused.detail == f"{field} is absent, empty or not a string"
 
 
 def test_a_structured_price_names_the_field_and_type_and_never_the_value() -> None:
-    trade = _trade_dict(yes_price_dollars={"raw": HUGE_TEXT})
+    trade = trade_dict(yes_price_dollars={"raw": HUGE_TEXT})
 
     result = parse_trade(trade, ts_recv_ms=1)
 
-    refused = _bounded_refusal(result, forbidden=HUGE_TEXT)
+    refused = bounded_refusal(result, forbidden=HUGE_TEXT)
     assert refused.reason is ReasonCode.TICK_OFF_GRID
     assert refused.detail == "yes_price_dollars is a dict, not a price string"
 
 
 def test_a_structured_count_names_the_field_and_type_and_never_the_value() -> None:
-    trade = _trade_dict(count_fp={"raw": HUGE_TEXT})
+    trade = trade_dict(count_fp={"raw": HUGE_TEXT})
 
     result = parse_trade(trade, ts_recv_ms=1)
 
-    refused = _bounded_refusal(result, forbidden=HUGE_TEXT)
+    refused = bounded_refusal(result, forbidden=HUGE_TEXT)
     assert refused.reason is ReasonCode.TICK_OFF_GRID
     assert refused.detail == "count_fp is a dict, not a count string"
 
@@ -497,8 +498,8 @@ def test_a_structured_orderbook_price_and_count_name_their_fields() -> None:
         ts_recv_ms=1,
     )
 
-    price_refusal = _bounded_refusal(priced, forbidden=HUGE_TEXT)
-    count_refusal = _bounded_refusal(counted, forbidden=HUGE_TEXT)
+    price_refusal = bounded_refusal(priced, forbidden=HUGE_TEXT)
+    count_refusal = bounded_refusal(counted, forbidden=HUGE_TEXT)
     assert price_refusal.detail == "yes_dollars price is a dict, not a price string"
     assert count_refusal.detail == "yes_dollars count is a dict, not a count string"
 
@@ -508,16 +509,314 @@ def test_a_huge_price_string_refuses_with_a_bounded_detail() -> None:
 
     result = parse_orderbook(book, market_id="KXQA-1", ts_recv_ms=1)
 
-    refused = _bounded_refusal(result, forbidden=HUGE_TEXT)
+    refused = bounded_refusal(result, forbidden=HUGE_TEXT)
     assert refused.reason is ReasonCode.TICK_OFF_GRID
     assert "10000" in refused.detail and "64" in refused.detail
 
 
 def test_a_huge_count_string_refuses_with_a_bounded_detail() -> None:
-    trade = _trade_dict(count_fp=HUGE_TEXT)
+    trade = trade_dict(count_fp=HUGE_TEXT)
 
     result = parse_trade(trade, ts_recv_ms=1)
 
-    refused = _bounded_refusal(result, forbidden=HUGE_TEXT)
+    refused = bounded_refusal(result, forbidden=HUGE_TEXT)
     assert refused.reason is ReasonCode.TICK_OFF_GRID
     assert "10000" in refused.detail and "64" in refused.detail
+
+
+EXPECTED_PUBLIC_EXPORTS = [
+    "Candle",
+    "KalshiEvent",
+    "KalshiStatus",
+    "contract_qty_micros",
+    "kalshi_status",
+    "parse_candlestick",
+    "parse_event",
+    "parse_market",
+    "parse_orderbook",
+    "parse_resolution",
+    "parse_trade",
+]
+
+FACADE_OWNERS = {
+    "pme.venues.kalshi.parse_book": ["parse_orderbook"],
+    "pme.venues.kalshi.parse_fields": ["contract_qty_micros"],
+    "pme.venues.kalshi.parse_market": ["KalshiStatus", "kalshi_status", "parse_market"],
+    "pme.venues.kalshi.parse_records": [
+        "Candle",
+        "KalshiEvent",
+        "parse_candlestick",
+        "parse_event",
+        "parse_resolution",
+        "parse_trade",
+    ],
+}
+
+
+def test_the_parse_facade_keeps_its_eleven_name_export_list() -> None:
+    facade = importlib.import_module("pme.venues.kalshi.parse")
+
+    assert len(facade.__all__) == 11
+    assert sorted(facade.__all__) == EXPECTED_PUBLIC_EXPORTS
+    assert [name for name in facade.__all__ if not hasattr(facade, name)] == []
+
+
+def test_every_facade_name_resolves_to_the_implementation_object() -> None:
+    facade = importlib.import_module("pme.venues.kalshi.parse")
+    owned: set[str] = set()
+    for module_name, names in FACADE_OWNERS.items():
+        module = importlib.import_module(module_name)
+        for name in names:
+            assert getattr(facade, name) is getattr(module, name), name
+            owned.add(name)
+
+    assert owned == set(facade.__all__)
+
+
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        (None, "unrecognised venue status None; the lifecycle is unknown"),
+        ("", "unrecognised venue status ''; the lifecycle is unknown"),
+        ("   ", "unrecognised venue status '   '; the lifecycle is unknown"),
+    ],
+)
+def test_kalshi_status_refuses_blank_and_none_without_a_nearest_status_hint(
+    raw: object, detail: str
+) -> None:
+    refused = kalshi_status(raw)  # type: ignore[arg-type]
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.MARKET_CLOSED
+    assert refused.detail == detail
+    assert "nearest known status" not in refused.detail
+
+
+def test_an_unknown_status_near_a_known_one_names_the_nearest_status() -> None:
+    refused = kalshi_status("actve")
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.MARKET_CLOSED
+    assert refused.detail == (
+        "unrecognised venue status 'actve'; the lifecycle is unknown; nearest known status 'active'"
+    )
+
+
+def test_an_unknown_status_far_from_every_known_one_has_no_hint() -> None:
+    refused = kalshi_status("ACTIVE")
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.MARKET_CLOSED
+    assert refused.detail == "unrecognised venue status 'ACTIVE'; the lifecycle is unknown"
+
+
+@pytest.mark.parametrize("raw", [5, 5.0, True])
+def test_kalshi_status_refuses_a_truthy_non_string_without_reaching_rapidfuzz(
+    raw: object,
+) -> None:
+    # Regression: kalshi_status passes raw to nearest_match, which only guarded `not value`.
+    refused = kalshi_status(raw)  # type: ignore[arg-type]
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.MARKET_CLOSED
+    assert "nearest known status" not in refused.detail
+
+
+def market_with(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = fixture("market_single_band.json")["market"]
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason", "detail"),
+    [
+        (
+            {"ticker": "", "market_type": "scalar"},
+            ReasonCode.TICK_OFF_GRID,
+            "ticker is absent, empty or not a string",
+        ),
+        (
+            {"market_type": "scalar", "price_ranges": []},
+            ReasonCode.SCALAR_OR_COMBO,
+            "market_type 'scalar' is not binary",
+        ),
+        (
+            {"price_ranges": [], "close_time": "not a date"},
+            ReasonCode.TICK_UNKNOWN,
+            "no price_ranges: an unknown tick must never default to 1 cent",
+        ),
+        (
+            {"close_time": "not a date", "status": ""},
+            ReasonCode.TICK_OFF_GRID,
+            "timestamp is not ISO 8601",
+        ),
+        (
+            {"status": "nonsense", "price_ranges": []},
+            ReasonCode.TICK_UNKNOWN,
+            "no price_ranges: an unknown tick must never default to 1 cent",
+        ),
+        (
+            {"status": "nonsense", "rules_primary": 5},
+            ReasonCode.MARKET_CLOSED,
+            "unrecognised venue status 'nonsense'; the lifecycle is unknown",
+        ),
+    ],
+)
+def test_the_earliest_broken_market_field_wins_the_refusal(
+    overrides: dict[str, Any], reason: ReasonCode, detail: str
+) -> None:
+    refused = parse_market(market_with(**overrides), ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is reason
+    assert refused.detail == detail
+
+
+@pytest.mark.parametrize(
+    ("band", "detail"),
+    [
+        ({"start": 5, "end": 5, "step": 5}, "price_ranges start is a int, not a price string"),
+        (
+            {"start": "0.0000", "end": 5, "step": 5},
+            "price_ranges end is a int, not a price string",
+        ),
+        (
+            {"start": "0.5", "end": "0.4", "step": 5},
+            "price_ranges step is a int, not a price string",
+        ),
+        (
+            {"start": "0.5", "end": "0.4", "step": "0.01"},
+            "price_ranges band start=500000 end=400000 step=10000 names no price",
+        ),
+    ],
+)
+def test_a_band_checks_start_then_end_then_step_before_its_arithmetic(
+    band: dict[str, Any], detail: str
+) -> None:
+    refused = parse_market(market_with(price_ranges=[band]), ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail == detail
+
+
+def test_a_broken_band_ahead_of_a_broken_later_band_wins_the_tick_refusal() -> None:
+    refused = parse_market(
+        market_with(price_ranges=[{"start": "0.5", "end": "0.4", "step": "0.01"}, "x"]),
+        ts_recv_ms=1,
+    )
+
+    assert isinstance(refused, Refusal)
+    assert refused.detail == "price_ranges band start=500000 end=400000 step=10000 names no price"
+
+
+def trade_with(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = fixture("trades_page.json")["trades"][0]
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("overrides", "detail"),
+    [
+        ({"ticker": "", "taker_side": "maybe"}, "ticker is absent, empty or not a string"),
+        (
+            {"taker_side": "maybe", "taker_book_side": "sideways"},
+            "taker_side 'maybe' is neither 'yes' nor 'no'",
+        ),
+        (
+            {"taker_book_side": "sideways", "yes_price_dollars": "bad", "count_fp": "bad"},
+            "taker_book_side 'sideways' is neither 'bid' nor 'ask'",
+        ),
+        (
+            {"yes_price_dollars": "bad", "count_fp": "bad", "created_time": "x"},
+            "not a decimal: 'bad'",
+        ),
+        ({"count_fp": "bad", "created_time": "x"}, "not a decimal: 'bad'"),
+        ({"created_time": "x"}, "timestamp is not ISO 8601"),
+    ],
+)
+def test_the_earliest_broken_trade_field_wins_the_refusal(
+    overrides: dict[str, Any], detail: str
+) -> None:
+    refused = parse_trade(trade_with(**overrides), ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail == detail
+
+
+def candle_with(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = fixture("candlesticks_window.json")["candlesticks"][0]
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("overrides", "detail"),
+    [
+        ({"end_period_ts": "x", "volume_fp": "bad"}, "M: end_period_ts 'x' is not epoch seconds"),
+        ({"volume_fp": "bad", "open_interest_fp": "bad"}, "not a decimal: 'bad'"),
+        ({"open_interest_fp": "bad", "price": "bad"}, "not a decimal: 'bad'"),
+        ({"price": "bad", "yes_bid": "bad"}, "candle price is not an OHLC object"),
+        ({"yes_bid": "bad", "yes_ask": "bad"}, "candle yes_bid is not an OHLC object"),
+        ({"yes_ask": "bad"}, "candle yes_ask is not an OHLC object"),
+    ],
+)
+def test_the_earliest_broken_candle_field_wins_the_refusal(
+    overrides: dict[str, Any], detail: str
+) -> None:
+    refused = parse_candlestick(candle_with(**overrides), market_id="M")
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail == detail
+
+
+def settled_with(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = fixture("market_settled.json")["markets"][0]
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason", "detail"),
+    [
+        (
+            {"ticker": "", "status": "", "result": "maybe"},
+            ReasonCode.TICK_OFF_GRID,
+            "ticker is absent, empty or not a string",
+        ),
+        (
+            {"status": "", "result": "maybe"},
+            ReasonCode.TICK_OFF_GRID,
+            "status is absent, empty or not a string",
+        ),
+        (
+            {"result": "maybe", "settlement_value_dollars": "bad"},
+            ReasonCode.SETTLEMENT_DIVERGENCE,
+            "KXMVECROSSCATEGORY-S2026ASUMRZU5RP3GYQJS-C5FQS55WC: result 'maybe' is not a "
+            "binary resolution",
+        ),
+        (
+            {"settlement_value_dollars": "bad", "latest_expiration_time": "x"},
+            ReasonCode.TICK_OFF_GRID,
+            "not a decimal: 'bad'",
+        ),
+    ],
+)
+def test_the_earliest_broken_resolution_field_wins_the_refusal(
+    overrides: dict[str, Any], reason: ReasonCode, detail: str
+) -> None:
+    refused = parse_resolution(settled_with(**overrides), ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is reason
+    assert refused.detail == detail
+
+
+def test_an_empty_result_is_an_absence_before_the_settlement_value_is_read() -> None:
+    payload = settled_with(result="", settlement_value_dollars="bad")
+
+    assert parse_resolution(payload, ts_recv_ms=1) is None

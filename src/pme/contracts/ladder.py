@@ -3,17 +3,17 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from .enums import QtyBasis, Realization, ReasonCode, RungStatus, Unit
-from .quantity import Micros, PriceMicros, Refusal, StrictInt, _Frozen
+from .quantity import FrozenModel, Micros, PriceMicros, Refusal, StrictInt, refuse
 
 Direction = Literal["D1", "D2"]
 
 
-class Clip(_Frozen):
+class Clip(FrozenModel):
     qty_micros: Micros = Field(gt=0)
     qty_basis: QtyBasis
 
 
-class Rung(_Frozen):
+class Rung(FrozenModel):
     value: int | None = None
     unit: Unit
     qty_basis: QtyBasis
@@ -21,7 +21,7 @@ class Rung(_Frozen):
     reason: ReasonCode | None = None
 
     @model_validator(mode="after")
-    def _value_and_status_agree(self) -> Self:
+    def value_and_status_agree(self) -> Self:
         not_computed = self.status is RungStatus.NOT_COMPUTED
         if (self.value is None) != not_computed:
             raise ValueError(
@@ -35,7 +35,7 @@ class Rung(_Frozen):
         return self
 
 
-class EdgeLadder(_Frozen):
+class EdgeLadder(FrozenModel):
     pair_id: str = Field(min_length=1)
     direction: Direction
     clip_micros: Micros = Field(gt=0)
@@ -52,31 +52,20 @@ class EdgeLadder(_Frozen):
     computed_at_ms: int = Field(ge=0)
 
     @model_validator(mode="after")
-    def _rung_units_follow_the_scale(self) -> Self:
+    def rungs_follow_the_scale(self) -> Self:
         if self.rungs[0].unit is not Unit.BPS:
             raise ValueError(f"rung 0 is a rate in bps, got {self.rungs[0].unit}")
-        offenders = [
-            index
-            for index, rung in enumerate(self.rungs[1:], start=1)
-            if rung.unit is not Unit.MICROS
-        ]
-        if offenders:
-            raise ValueError(f"rungs 1-4 are totals in micros; wrong unit at {offenders}")
-        return self
-
-    @model_validator(mode="after")
-    def _rung_bases_match_the_clip(self) -> Self:
-        offenders = [
-            index for index, rung in enumerate(self.rungs) if rung.qty_basis is not self.clip_basis
-        ]
-        if offenders:
-            raise ValueError(
-                f"rung basis must equal clip_basis {self.clip_basis}; wrong at {offenders}"
-            )
+        bad = [i for i, rung in enumerate(self.rungs[1:], start=1) if rung.unit is not Unit.MICROS]
+        if bad:
+            raise ValueError(f"rungs 1-4 are totals in micros; wrong unit at {bad}")
+        basis = self.clip_basis
+        bad = [index for index, rung in enumerate(self.rungs) if rung.qty_basis is not basis]
+        if bad:
+            raise ValueError(f"rung basis must equal clip_basis {basis}; wrong at {bad}")
         return self
 
 
-class PaperFill(_Frozen):
+class PaperFill(FrozenModel):
     run_id: str = Field(min_length=1)
     ladder_id: str = Field(min_length=1)
     leg: int = Field(ge=1)
@@ -89,7 +78,6 @@ class PaperFill(_Frozen):
 
 
 def ladder_refusal(ladder: EdgeLadder) -> Refusal | None:
-
     refused = [rung for rung in ladder.rungs if rung.status == RungStatus.NOT_COMPUTED]
     if not refused:
         return None
@@ -102,7 +90,7 @@ def ladder_refusal(ladder: EdgeLadder) -> Refusal | None:
     reason = refused[0].reason
     if not reason:  # pragma: no cover - Rung already forbids this
         raise ValueError("a refused rung always carries a reason")
-    return Refusal(
+    return refuse(
+        f"row-level guard refused before any rung was attempted ({reason.value})",
         reason=reason,
-        detail=f"row-level guard refused before any rung was attempted ({reason.value})",
     )

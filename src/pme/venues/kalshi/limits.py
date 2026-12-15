@@ -1,8 +1,10 @@
 import asyncio
 from dataclasses import dataclass
-from typing import Protocol, Self
+from typing import Self
 
 from pme.platform.clock import Clock
+from pme.platform.limits import Budget as Budget
+from pme.platform.limits import check_caps, page_limit
 
 DERATE = 0.8
 
@@ -22,16 +24,9 @@ class Endpoint:
     def __post_init__(self) -> None:
         if self.cost_tokens < 1:
             raise ValueError(f"{self.name}: a request cannot cost {self.cost_tokens} tokens")
-        for ceiling in (self.max_limit, self.default_limit, self.max_depth, self.max_tickers):
-            if ceiling is not None and ceiling < 1:
-                raise ValueError(f"{self.name}: {ceiling} is not a usable ceiling")
-        if self.max_periods is not None and self.max_periods < 0:
-            raise ValueError(f"{self.name}: {self.max_periods} is not a usable ceiling")
-        if (
-            self.max_limit is not None
-            and self.default_limit is not None
-            and self.default_limit > self.max_limit
-        ):
+        check_caps(self.name, self.max_limit, self.default_limit, self.max_depth, self.max_tickers)
+        check_caps(self.name, self.max_periods, minimum=0)
+        if self.max_limit is not None and (self.default_limit or 0) > self.max_limit:
             raise ValueError(
                 f"{self.name}: default_limit {self.default_limit} exceeds max_limit "
                 f"{self.max_limit}"
@@ -49,13 +44,7 @@ class Endpoint:
         return self.cost_tokens * n_items if self.per_item else self.cost_tokens
 
     def clamp_limit(self, requested: int | None) -> int | None:
-        if requested is None:
-            return self.default_limit
-        if requested < 1:
-            raise ValueError(f"{self.name}: a page size of {requested} is not positive")
-        if self.max_limit is None:
-            return requested
-        return min(requested, self.max_limit)
+        return page_limit(self.name, requested, self.default_limit, self.max_limit)
 
     def clamp_depth(self, requested: int) -> int:
         if self.max_depth is None:
@@ -67,9 +56,7 @@ class Endpoint:
         return requested
 
 
-MARKETS = Endpoint(
-    name="/markets", max_limit=1000, default_limit=100, paginated=True, cost_tokens=10
-)
+MARKETS = Endpoint("/markets", max_limit=1000, default_limit=100, paginated=True, cost_tokens=10)
 MARKET_ORDERBOOK = Endpoint(name="/markets/{ticker}/orderbook", cost_tokens=10, max_depth=100)
 MARKET_ORDERBOOKS = Endpoint(
     name="/markets/orderbooks",
@@ -88,13 +75,14 @@ CANDLESTICKS = Endpoint(
     cost_tokens=10,
     max_periods=3,
 )
+# shortcut: the GET /series list shape is assumed (key "series", id "ticker", payload
+# "cursor"); confirm it from a live fixture before trusting the walker.
+SERIES_LIST = Endpoint(
+    name="/series", max_limit=200, default_limit=100, paginated=True, cost_tokens=10
+)
 SERIES = Endpoint(name="/series/{ticker}", cost_tokens=10)
 EXCHANGE_STATUS = Endpoint(name="/exchange/status", cost_tokens=10)
 ENDPOINT_COSTS = Endpoint(name="/account/endpoint_costs", cost_tokens=10)
-
-
-class Budget(Protocol):
-    async def acquire(self, endpoint: Endpoint, items: int = 1) -> None: ...
 
 
 class InProcessBudget:
@@ -126,13 +114,13 @@ class InProcessBudget:
                 f"{self.capacity_tokens_per_s:g} tokens/s"
             )
         while True:
-            self._refill()
+            self.refill()
             if self._tokens >= required:
                 self._tokens -= required
                 return
             await asyncio.sleep((required - self._tokens) / self.capacity_tokens_per_s)
 
-    def _refill(self) -> None:
+    def refill(self) -> None:
         now = self._clock.monotonic_s()
         elapsed = now - self._last_refill_s
         if elapsed > 0:

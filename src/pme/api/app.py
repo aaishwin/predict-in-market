@@ -1,10 +1,10 @@
 import time
 
-import redis
 from fastapi import FastAPI, Response, status
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from psycopg import connect
-from starlette.middleware.base import RequestResponseEndpoint
+from redis import Redis
+from starlette.middleware.base import RequestResponseEndpoint as ResponseEndpoint
 from starlette.requests import Request
 
 from pme.api.auth import read_router
@@ -18,13 +18,10 @@ app.include_router(read_router)
 
 
 @app.middleware("http")
-async def observe_request_duration(
-    request: Request, call_next: RequestResponseEndpoint
-) -> Response:
+async def observe_request_duration(request: Request, call_next: ResponseEndpoint) -> Response:
     started = time.perf_counter()
     response = await call_next(request)
-    route = request.scope.get("route")
-    path = getattr(route, "path", "unmatched")
+    path = getattr(request.scope.get("route"), "path", "unmatched")
     method = request.method if request.method in _METHODS else "other"
     elapsed_ms = (time.perf_counter() - started) * 1000
     http_request_duration_ms.labels(route=path, method=method).observe(elapsed_ms)
@@ -44,18 +41,14 @@ def healthz() -> dict[str, str]:
 @app.get("/readyz")
 def readyz(response: Response) -> dict[str, str]:
     unreachable: list[str] = []
-
-    try:
-        with connect(settings.postgres_dsn, connect_timeout=1):
-            pass
-    except Exception:
-        unreachable.append("postgres")
-
-    try:
-        redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1).ping()
-    except Exception:
-        unreachable.append("redis")
-
+    for name, probe in (
+        ("postgres", lambda: connect(settings.postgres_dsn, connect_timeout=1).close()),
+        ("redis", lambda: Redis.from_url(settings.redis_url, socket_connect_timeout=1).ping()),
+    ):
+        try:
+            probe()
+        except Exception:
+            unreachable.append(name)
     if unreachable:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {"status": "not_ready", "unreachable": ",".join(unreachable)}

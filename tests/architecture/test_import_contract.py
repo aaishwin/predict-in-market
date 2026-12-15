@@ -81,6 +81,20 @@ def test_planted_venue_import_in_pricing_breaks_the_contract(
     assert f"{LAYERS_CONTRACT} KEPT" in output
 
 
+def test_planted_matcher_import_in_ingest_breaks_the_contract(
+    shadow_project: pathlib.Path,
+) -> None:
+    ingest_init = shadow_project / "pme" / "ingest" / "__init__.py"
+    ingest_init.write_text("from pme.matcher import *\n", encoding="utf-8")
+
+    result = run_lint_imports(shadow_project)
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0, output
+    assert "BROKEN" in output
+    assert f"{LAYERS_CONTRACT} BROKEN" in output
+
+
 def test_every_source_module_appears_in_the_contract() -> None:
     modules = set(config_modules())
     directories = {

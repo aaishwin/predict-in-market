@@ -1,3 +1,4 @@
+import importlib
 import json
 from collections.abc import Callable
 from decimal import Decimal
@@ -38,6 +39,7 @@ from pme.venues.polymarket.parse import (
     proposed_price_micros,
     read_tradability,
 )
+from pme.venues.polymarket.parse_market import token_version
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _OPENED: set[str] = set()
@@ -520,3 +522,257 @@ def test_every_fixture_is_consumed_by_a_case() -> None:
     }
     on_disk = {path.name for path in FIXTURES.glob("*.json")}
     assert on_disk - error_fixtures == _OPENED
+
+
+EXPECTED_PUBLIC_EXPORTS = [
+    "EventMarket",
+    "PolymarketEvent",
+    "PricePoint",
+    "TokenMapping",
+    "Tradability",
+    "TradabilityReport",
+    "next_cursor",
+    "page_items",
+    "parse_book",
+    "parse_books",
+    "parse_event",
+    "parse_event_market",
+    "parse_market",
+    "parse_price_history",
+    "parse_resolution",
+    "parse_tokens",
+    "proposed_price_micros",
+    "read_tradability",
+]
+
+FACADE_OWNERS = {
+    "pme.venues.polymarket.parse_book": ["parse_book", "parse_books"],
+    "pme.venues.polymarket.parse_data": [
+        "PricePoint",
+        "TokenMapping",
+        "next_cursor",
+        "page_items",
+        "parse_price_history",
+        "parse_resolution",
+        "parse_tokens",
+        "proposed_price_micros",
+    ],
+    "pme.venues.polymarket.parse_market": [
+        "EventMarket",
+        "PolymarketEvent",
+        "Tradability",
+        "TradabilityReport",
+        "parse_event",
+        "parse_event_market",
+        "parse_market",
+        "read_tradability",
+    ],
+}
+
+
+def test_the_parse_facade_keeps_its_eighteen_name_export_list() -> None:
+    facade = importlib.import_module("pme.venues.polymarket.parse")
+
+    assert len(facade.__all__) == 18
+    assert sorted(facade.__all__) == EXPECTED_PUBLIC_EXPORTS
+    assert [name for name in facade.__all__ if not hasattr(facade, name)] == []
+
+
+def test_every_facade_name_resolves_to_the_implementation_object() -> None:
+    facade = importlib.import_module("pme.venues.polymarket.parse")
+    owned: set[str] = set()
+    for module_name, names in FACADE_OWNERS.items():
+        module = importlib.import_module(module_name)
+        for name in names:
+            assert getattr(facade, name) is getattr(module, name), name
+            owned.add(name)
+
+    assert owned == set(facade.__all__)
+
+
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        ("", "version is a str, not 'v1' or 'v2'; the token field depends on it"),
+        ("   ", "version is a str, not 'v1' or 'v2'; the token field depends on it"),
+        (None, "version is a NoneType, not 'v1' or 'v2'; the token field depends on it"),
+        (5, "version is a int, not 'v1' or 'v2'; the token field depends on it"),
+        (True, "version is a bool, not 'v1' or 'v2'; the token field depends on it"),
+        ([], "version is a list, not 'v1' or 'v2'; the token field depends on it"),
+        ("v3", "version is a str, not 'v1' or 'v2'; the token field depends on it"),
+    ],
+)
+def test_token_version_refuses_non_str_blank_and_far_inputs_without_a_hint(
+    raw: object, detail: str
+) -> None:
+    refused = token_version({"version": raw})
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail == detail
+    assert "nearest known version" not in refused.detail
+
+
+def test_token_version_hints_the_nearest_known_version_for_a_near_miss() -> None:
+    refused = token_version({"version": "v"})
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail == (
+        "version is a str, not 'v1' or 'v2'; the token field depends on it; "
+        "nearest known version 'v1'"
+    )
+
+
+def test_token_version_accepts_v1_and_v2_and_refuses_a_missing_key() -> None:
+    assert token_version({"version": "v1"}) == "v1"
+    assert token_version({"version": "v2"}) == "v2"
+    refused = token_version({})
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+
+
+def market_with(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = fixture("gamma_market_single_200.json")
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason", "detail"),
+    [
+        (
+            {"id": "", "version": "v9"},
+            ReasonCode.TICK_OFF_GRID,
+            "id is absent, empty or not a string",
+        ),
+        (
+            {"version": "v9", "outcomes": "not json"},
+            ReasonCode.TICK_OFF_GRID,
+            "version is a str, not 'v1' or 'v2'; the token field depends on it",
+        ),
+        (
+            {"outcomes": "[]", "outcomePrices": "not json"},
+            ReasonCode.TICK_OFF_GRID,
+            "outcomePrices is not decodable JSON text",
+        ),
+        (
+            {"outcomes": '["A"]', "outcomePrices": '["1","0"]'},
+            ReasonCode.SCALAR_OR_COMBO,
+            "{id}: outcomes=1 outcomePrices=2, and a binary market has 2 of each",
+        ),
+        (
+            {"outcomes": '["A",""]', "outcomePrices": '["x","0"]'},
+            ReasonCode.TICK_OFF_GRID,
+            "outcomes[1] is a str, not a non-empty label",
+        ),
+        (
+            {"outcomePrices": '["x","0"]', "closed": "yes"},
+            ReasonCode.TICK_OFF_GRID,
+            "not a decimal: 'x'",
+        ),
+        (
+            {"closed": "yes", "orderPriceMinTickSize": None, "tickSize": None},
+            ReasonCode.TICK_UNKNOWN,
+            "no orderPriceMinTickSize or tickSize: an unknown tick must never default",
+        ),
+        (
+            {"clobTokenIds": "[]", "closed": "yes"},
+            ReasonCode.TICK_OFF_GRID,
+            "closed is absent or not a JSON boolean; the lifecycle is unknown",
+        ),
+    ],
+)
+def test_the_earliest_broken_market_field_wins_the_refusal(
+    overrides: dict[str, Any], reason: ReasonCode, detail: str
+) -> None:
+    payload = market_with(**overrides)
+    refused = parse_market(payload, ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is reason
+    assert refused.detail == detail.replace("{id}", payload["id"])
+
+
+def resolution_with(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = fixture("data_resolutions_200.json")
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason", "detail"),
+    [
+        (
+            {"condition_id": "", "status": ""},
+            ReasonCode.TICK_OFF_GRID,
+            "condition_id is absent, empty or not a string",
+        ),
+        (
+            {"status": "", "payouts": [1]},
+            ReasonCode.TICK_OFF_GRID,
+            "status is absent, empty or not a string",
+        ),
+        (
+            {"payouts": [1], "proposed_price": "abc"},
+            ReasonCode.SCALAR_OR_COMBO,
+            "{id}: payouts is not the 2-sided pair a binary resolution carries",
+        ),
+        (
+            {"payouts": ["x", 0], "proposed_price": "abc"},
+            ReasonCode.TICK_OFF_GRID,
+            "payouts[0] is a str, not integer micro-USDC",
+        ),
+        (
+            {"payouts": [1, 0], "proposed_price": "abc", "final_price": "zzz"},
+            ReasonCode.TICK_OFF_GRID,
+            "proposed_price is not a decimal",
+        ),
+    ],
+)
+def test_the_earliest_broken_resolution_field_wins_the_refusal(
+    overrides: dict[str, Any], reason: ReasonCode, detail: str
+) -> None:
+    payload = resolution_with(**overrides)
+    refused = parse_resolution(payload, ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is reason
+    assert refused.detail == detail.replace("{id}", payload["condition_id"])
+
+
+def token_page_with(**overrides: Any) -> list[dict[str, Any]]:
+    page: list[dict[str, Any]] = fixture("data_tokens_200.json")
+    page[0].update(overrides)
+    return page
+
+
+@pytest.mark.parametrize(
+    ("overrides", "detail"),
+    [
+        (
+            {"token_id": "", "condition_id": ""},
+            "tokens[0].token_id is absent, empty or not a string",
+        ),
+        (
+            {"condition_id": "", "outcome_index": -1},
+            "tokens[0].condition_id is absent, empty or not a string",
+        ),
+        (
+            {"outcome_index": -1, "version": "v9"},
+            "tokens[0].outcome_index is a int, not a non-negative integer",
+        ),
+        (
+            {"version": "v9"},
+            "tokens[0].version is a str, not 'v1' or 'v2'",
+        ),
+    ],
+)
+def test_the_earliest_broken_token_field_wins_the_refusal(
+    overrides: dict[str, Any], detail: str
+) -> None:
+    refused = parse_tokens(token_page_with(**overrides), ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail == detail

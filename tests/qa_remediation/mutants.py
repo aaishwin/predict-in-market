@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import sys
 import types
 from pathlib import Path
@@ -10,25 +8,48 @@ PARTITIONS = "src/pme/store/partitions.py"
 LOGGING = "src/pme/platform/logging.py"
 
 CAP_RESERVE = (
-    "must = [start for start in (period, last) if start in candidates]\n"
-    "        keep = {*candidates[: MAX_CREATE_PER_RUN - len(must)], *must}"
+    "    must = [start for start in (period, last) "
+    "if lower <= start <= last and start not in starts]\n"
 )
-CAP_KEEP = "keep = {*candidates[: MAX_CREATE_PER_RUN - len(must)], *must}"
+CAP_TARGET = "    target = MAX_CREATE_PER_RUN - len(must)\n"
+CAP_LOOP = (
+    "    candidates: list[date] = []\n"
+    "    cursor = lower\n"
+    "    while cursor <= last and len(candidates) < target:\n"
+    "        if cursor not in starts:\n"
+    "            candidates.append(cursor)\n"
+    "        cursor = next_start(table, cursor)\n"
+)
+CAP_NEWEST_LOOP = (
+    "    candidates: list[date] = []\n"
+    "    cursor = lower\n"
+    "    while cursor <= last:\n"
+    "        if cursor not in starts:\n"
+    "            candidates.append(cursor)\n"
+    "        cursor = next_start(table, cursor)\n"
+    "    candidates = candidates[-target:] if target > 0 else []\n"
+)
+CAP_CREATE = "    created_starts = sorted({*candidates, *must})\n"
 
-SET_TAIL = (
-    "            return type(value)(tuple(item) if isinstance(item, list) "
-    "else item for item in masked)\n"
-)
 SET_BRANCH = (
-    "    if isinstance(value, (set, frozenset)):\n"
-    "        masked = [_mask(item) for item in value]\n"
+    "    if isinstance(old, (set, frozenset)):\n"
     "        try:\n"
-    "            return type(value)(masked)\n"
+    "            return type(old)(masked)\n"
     "        except TypeError:\n"
-    "            # A member rebuilt as a list is unhashable and cannot sit in a set; a tuple "
-    "keeps\n"
-    "            # the redacted value and stays hashable, which beats dropping the log line.\n"
-    + SET_TAIL
+    "            return type(old)(hashable(item) for item in masked)\n"
+)
+SET_FALLBACK = "            return type(old)(hashable(item) for item in masked)\n"
+FIELDS_GUARD = (
+    '        return type(old)(*masked) if hasattr(old, "_fields") else type(old)(masked)\n'
+)
+SEQUENCE_BLOCK = (
+    "    try:\n"
+    '        return type(old)(*masked) if hasattr(old, "_fields") else type(old)(masked)\n'
+    "    except TypeError:\n"
+    "        return masked\n"
+)
+MAPPING_ENTER = (
+    "        if not isinstance(item, _MASKABLE) or _is_secret(key, item) or len(path) >= depth:\n"
 )
 
 CAP_MUTANTS: dict[str, tuple[str, str, str]] = {
@@ -37,7 +58,11 @@ CAP_MUTANTS: dict[str, tuple[str, str, str]] = {
         CAP_RESERVE,
         CAP_RESERVE.replace("(period, last)", "(period,)"),
     ),
-    "cap:no-reservation": (PARTITIONS, CAP_RESERVE, CAP_RESERVE.replace("(period, last)", "()")),
+    "cap:no-reservation": (
+        PARTITIONS,
+        CAP_RESERVE,
+        CAP_RESERVE.replace("(period, last)", "()"),
+    ),
     "cap:reserve-last-only": (
         PARTITIONS,
         CAP_RESERVE,
@@ -45,15 +70,17 @@ CAP_MUTANTS: dict[str, tuple[str, str, str]] = {
     ),
     "cap:off-by-one-budget": (
         PARTITIONS,
-        CAP_KEEP,
-        CAP_KEEP.replace("MAX_CREATE_PER_RUN -", "MAX_CREATE_PER_RUN + 1 -"),
+        CAP_TARGET,
+        CAP_TARGET.replace("MAX_CREATE_PER_RUN -", "MAX_CREATE_PER_RUN + 1 -"),
     ),
-    "cap:newest-gap": (
+    "cap:newest-gap": (PARTITIONS, CAP_LOOP, CAP_NEWEST_LOOP),
+    "cap:unsorted": (
         PARTITIONS,
-        CAP_KEEP,
-        "keep = {*candidates[-(MAX_CREATE_PER_RUN - len(must)) :], *must}",
+        CAP_CREATE,
+        CAP_CREATE.replace(
+            "sorted({*candidates, *must})", "sorted({*candidates, *must}, reverse=True)"
+        ),
     ),
-    "cap:unsorted": (PARTITIONS, "create = sorted(keep)", "create = list(keep)"),
 }
 
 MASK_MUTANTS: dict[str, tuple[str, str, str]] = {
@@ -61,30 +88,24 @@ MASK_MUTANTS: dict[str, tuple[str, str, str]] = {
     "mask:set-without-guard": (
         LOGGING,
         SET_BRANCH,
-        "    if isinstance(value, (set, frozenset)):\n"
-        "        return type(value)(_mask(item) for item in value)\n",
+        "    if isinstance(old, (set, frozenset)):\n        return type(old)(masked)\n",
     ),
-    "mask:set-keeps-unhashable": (LOGGING, SET_TAIL, "            return masked\n"),
+    "mask:set-keeps-unhashable": (LOGGING, SET_FALLBACK, "            return masked\n"),
     "mask:no-fields-guard": (
         LOGGING,
-        '        if hasattr(value, "_fields"):',
-        "        if False and hasattr(value, '_fields'):",
+        FIELDS_GUARD,
+        "        return type(old)(masked)\n",
     ),
     "mask:no-sequence-fallback": (
         LOGGING,
-        "        try:\n"
-        "            return type(value)(masked)\n"
-        "        except TypeError:\n"
-        "            # A tuple subclass whose `__new__` takes N positional args and exposes no\n"
-        "            # `_fields` cannot be rebuilt from one iterable. A list keeps the redacted\n"
-        "            # values instead of dropping the log line, which is the worse failure.\n"
-        "            return masked\n",
-        "        return type(value)(masked)\n",
+        SEQUENCE_BLOCK,
+        '    return type(old)(*masked) if hasattr(old, "_fields") else type(old)(masked)\n',
     ),
     "mask:mutable-mapping-only": (
         LOGGING,
-        "    if isinstance(value, Mapping):",
-        "    if isinstance(value, MutableMapping):",
+        MAPPING_ENTER,
+        "        if not isinstance(item, (MutableMapping, set, frozenset, list, tuple)) or "
+        "_is_secret(key, item) or len(path) >= depth:\n",
     ),
 }
 
@@ -114,5 +135,5 @@ def apply_mask_mutant(name: str) -> None:
     import pme.platform.logging as real
 
     module = mutated_module(*MASK_MUTANTS[name])
-    real._mask = module._mask
-    real._mask_for_key = module._mask_for_key
+    real.mask = module.mask
+    real.mask_for_key = module.mask_for_key

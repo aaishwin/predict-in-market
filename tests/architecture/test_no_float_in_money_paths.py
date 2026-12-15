@@ -18,11 +18,11 @@ FLOAT_CALL = "float-call"
 FRACTION_REFERENCE = "fraction-reference"
 
 
-def _is_bare_float(annotation: ast.expr | None) -> bool:
+def is_bare_float(annotation: ast.expr | None) -> bool:
     return isinstance(annotation, ast.Name) and annotation.id == "float"
 
 
-def _references_fraction(node: ast.AST) -> bool:
+def references_fraction(node: ast.AST) -> bool:
     if isinstance(node, ast.Name):
         return node.id == "Fraction"
     if isinstance(node, ast.Attribute):
@@ -51,10 +51,10 @@ def scan_money_paths(root: pathlib.Path) -> list[str]:
                 if isinstance(node.value, float) and not isinstance(node.value, bool):
                     found.append((node.lineno, FLOAT_LITERAL))
             elif isinstance(node, (ast.AnnAssign, ast.arg)):
-                if _is_bare_float(node.annotation):
+                if is_bare_float(node.annotation):
                     found.append((node.lineno, FLOAT_ANNOTATION))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if _is_bare_float(node.returns):
+                if is_bare_float(node.returns):
                     found.append((node.lineno, FLOAT_ANNOTATION))
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id == "float":
@@ -62,7 +62,7 @@ def scan_money_paths(root: pathlib.Path) -> list[str]:
             elif (
                 not fraction_allowed
                 and isinstance(node, FRACTION_NODES)
-                and _references_fraction(node)
+                and references_fraction(node)
             ):
                 found.append((node.lineno, FRACTION_REFERENCE))
 
@@ -70,12 +70,12 @@ def scan_money_paths(root: pathlib.Path) -> list[str]:
     return violations
 
 
-def _annotation_mentions_float(annotation: object) -> bool:
+def annotation_mentions_float(annotation: object) -> bool:
     if annotation is float or getattr(annotation, "__name__", None) == "float":
         return True
     if "float" in str(annotation):
         return True
-    return any(_annotation_mentions_float(arg) for arg in typing.get_args(annotation))
+    return any(annotation_mentions_float(arg) for arg in typing.get_args(annotation))
 
 
 def test_no_float_in_money_paths() -> None:
@@ -126,9 +126,9 @@ def test_planted_clean_module_passes(tmp_path: pathlib.Path) -> None:
 
 
 def test_contract_models_have_no_float_field() -> None:
-    assert _annotation_mentions_float(typing.Optional[float])  # noqa: UP045
-    assert _annotation_mentions_float(int | float)
-    assert not _annotation_mentions_float(int)
+    assert annotation_mentions_float(typing.Optional[float])  # noqa: UP045
+    assert annotation_mentions_float(int | float)
+    assert not annotation_mentions_float(int)
 
     models = [
         name
@@ -142,7 +142,7 @@ def test_contract_models_have_no_float_field() -> None:
         f"{name}.{field_name}: {field.annotation}"
         for name in models
         for field_name, field in getattr(contracts, name).model_fields.items()
-        if _annotation_mentions_float(field.annotation)
+        if annotation_mentions_float(field.annotation)
     ]
     listed = "\n".join(offenders)
 

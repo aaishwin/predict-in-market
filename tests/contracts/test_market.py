@@ -165,43 +165,43 @@ def test_a_version_with_no_outcome_set_cannot_be_projected_to_a_claim() -> None:
         claim_of(version)
 
 
-def _version_with(labels: tuple[tuple[int, str], ...]) -> MarketVersion:
+def version_with(labels: tuple[tuple[int, str], ...]) -> MarketVersion:
     fields = base_version().model_dump()
     fields["outcomes"] = tuple(Outcome(index=index, label=label) for index, label in labels)
     return MarketVersion(**fields)
 
 
 def test_swapping_the_outcome_labels_changes_the_claim_hash() -> None:
-    canonical = _version_with(((0, "YES"), (1, "NO")))
-    swapped = _version_with(((0, "NO"), (1, "YES")))
+    canonical = version_with(((0, "YES"), (1, "NO")))
+    swapped = version_with(((0, "NO"), (1, "YES")))
 
     assert claim_hash(claim_of(canonical)) != claim_hash(claim_of(swapped))
 
 
 def test_relabelling_with_unchanged_indices_changes_the_claim_hash() -> None:
-    before = _version_with(((0, "Yes"), (1, "No")))
-    after = _version_with(((0, "Up"), (1, "Down")))
+    before = version_with(((0, "Yes"), (1, "No")))
+    after = version_with(((0, "Up"), (1, "Down")))
 
     assert claim_hash(claim_of(before)) != claim_hash(claim_of(after))
 
 
 def test_the_same_version_hashes_the_same_twice() -> None:
-    version = _version_with(((0, "YES"), (1, "NO")))
+    version = version_with(((0, "YES"), (1, "NO")))
 
     assert claim_hash(claim_of(version)) == claim_hash(claim_of(version))
     assert claim_hash(claim_of(base_version())) == claim_hash(claim_of(base_version()))
 
 
 def test_the_outcome_arrival_order_does_not_change_the_claim_hash() -> None:
-    ascending = _version_with(((0, "YES"), (1, "NO")))
-    descending = _version_with(((1, "NO"), (0, "YES")))
+    ascending = version_with(((0, "YES"), (1, "NO")))
+    descending = version_with(((1, "NO"), (0, "YES")))
 
     assert claim_hash(claim_of(descending)) == claim_hash(claim_of(ascending))
 
 
 def test_a_duplicate_outcome_index_is_refused() -> None:
     with pytest.raises(ValidationError, match="outcome index appears more than once"):
-        _version_with(((0, "YES"), (0, "NO")))
+        version_with(((0, "YES"), (0, "NO")))
 
 
 def test_the_claim_hash_version_is_v2() -> None:
@@ -271,7 +271,7 @@ COARSE = TickRange(start_micros=0, end_micros=500_000, step_micros=10_000)
 FINE = TickRange(start_micros=500_000, end_micros=1_000_000, step_micros=1_000)
 
 
-def _banded(*ranges: TickRange, **overrides: Any) -> MarketVersion:
+def banded(*ranges: TickRange, **overrides: Any) -> MarketVersion:
     fields: dict[str, Any] = base_version().model_dump()
     fields["tick_ranges"] = ranges
     fields["tick_micros"] = min(band.step_micros for band in ranges) if ranges else 10_000
@@ -280,7 +280,7 @@ def _banded(*ranges: TickRange, **overrides: Any) -> MarketVersion:
 
 
 def two_band_version() -> MarketVersion:
-    return _banded(COARSE, FINE)
+    return banded(COARSE, FINE)
 
 
 def test_tick_at_disagrees_with_the_scalar_for_the_same_version() -> None:
@@ -309,7 +309,7 @@ def test_the_top_of_the_price_domain_is_inside_the_topmost_band() -> None:
 
 
 def test_no_bands_means_the_scalar_is_the_answer() -> None:
-    version = _banded()
+    version = banded()
     assert version.tick_ranges == ()
 
     for price in (0, 40_000, 500_000, 1_000_000):
@@ -317,7 +317,7 @@ def test_no_bands_means_the_scalar_is_the_answer() -> None:
 
 
 def test_a_price_in_a_gap_is_refused_rather_than_guessed() -> None:
-    version = _banded(
+    version = banded(
         TickRange(start_micros=0, end_micros=300_000, step_micros=10_000),
         TickRange(start_micros=700_000, end_micros=1_000_000, step_micros=1_000),
     )
@@ -332,7 +332,7 @@ def test_a_price_in_a_gap_is_refused_rather_than_guessed() -> None:
 
 def test_a_scalar_the_bands_contradict_is_refused() -> None:
     with pytest.raises(ValidationError) as refusal:
-        _banded(COARSE, FINE, tick_micros=10_000)
+        banded(COARSE, FINE, tick_micros=10_000)
 
     message = str(refusal.value)
     assert "10000" in message and "1000" in message, message
@@ -341,7 +341,7 @@ def test_a_scalar_the_bands_contradict_is_refused() -> None:
 
 def test_overlapping_bands_are_refused() -> None:
     with pytest.raises(ValidationError, match="tick_ranges overlap"):
-        _banded(
+        banded(
             TickRange(start_micros=0, end_micros=500_000, step_micros=10_000),
             TickRange(start_micros=400_000, end_micros=1_000_000, step_micros=1_000),
         )
@@ -349,16 +349,16 @@ def test_overlapping_bands_are_refused() -> None:
 
 def test_out_of_order_bands_are_refused_rather_than_sorted() -> None:
     with pytest.raises(ValidationError, match="tick_ranges must be ascending"):
-        _banded(FINE, COARSE)
+        banded(FINE, COARSE)
 
 
 def test_the_raw_venue_status_round_trips_and_stays_out_of_the_claim() -> None:
-    version = _banded(COARSE, FINE, venue_status_raw="disputed")
+    version = banded(COARSE, FINE, venue_status_raw="disputed")
     rebuilt = MarketVersion(**version.model_dump())
 
     assert rebuilt.venue_status_raw == "disputed"
-    assert claim_hash(claim_of(rebuilt)) == claim_hash(claim_of(_banded(COARSE, FINE)))
-    assert claim_hash(claim_of(rebuilt)) == claim_hash(claim_of(_banded(tick_micros=1_000)))
+    assert claim_hash(claim_of(rebuilt)) == claim_hash(claim_of(banded(COARSE, FINE)))
+    assert claim_hash(claim_of(rebuilt)) == claim_hash(claim_of(banded(tick_micros=1_000)))
 
 
 def test_a_band_of_zero_width_is_refused() -> None:

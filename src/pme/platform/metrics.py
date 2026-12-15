@@ -1,11 +1,7 @@
-from prometheus_client import Counter, Gauge, Histogram, start_http_server
+from prometheus_client import Counter, Gauge, Histogram
 
 ws_reconnects_total = Counter("ws_reconnects_total", "Websocket reconnects", ["venue"])
-seq_gap_total = Counter(
-    "seq_gap_total",
-    "Detected sequence gaps in a venue stream",
-    ["venue"],
-)
+seq_gap_total = Counter("seq_gap_total", "Detected sequence gaps in a venue stream", ["venue"])
 contract_validation_failures_total = Counter(
     "contract_validation_failures_total",
     "Frames rejected by contract validation",
@@ -17,14 +13,8 @@ bronze_writes_total = Counter(
 bronze_write_failures_total = Counter(
     "bronze_write_failures_total", "Bronze write failures; never used without a denominator"
 )
-bronze_buffer_depth = Gauge(
-    "bronze_buffer_depth",
-    "Bronze frames buffered and not yet persisted",
-)
-bronze_spill_bytes = Gauge(
-    "bronze_spill_bytes",
-    "Bytes held in the local bronze spill directory",
-)
+bronze_buffer_depth = Gauge("bronze_buffer_depth", "Bronze frames buffered and not yet persisted")
+bronze_spill_bytes = Gauge("bronze_spill_bytes", "Bytes held in the local bronze spill directory")
 ws_interframe_gap_ms = Histogram(
     "ws_interframe_gap_ms",
     "Milliseconds between websocket frames",
@@ -39,9 +29,7 @@ book_age_ms = Histogram(
 )
 dlq_depth = Gauge("dlq_depth", "Dead-letter queue depth", ["venue"])
 redis_stream_pending_age_seconds = Gauge(
-    "redis_stream_pending_age_seconds",
-    "Age of the oldest pending stream entry",
-    ["stream"],
+    "redis_stream_pending_age_seconds", "Age of the oldest pending stream entry", ["stream"]
 )
 ladder_computed_total = Counter(
     "ladder_computed_total", "Ladder computations by reason", ["reason"]
@@ -54,7 +42,3 @@ http_request_duration_ms = Histogram(
     buckets=(10, 25, 50, 100, 200, 500, 1000, 2000),
 )
 replay_hash_total = Counter("replay_hash_total", "Replay hash comparisons by result", ["result"])
-
-
-def start_metrics_server(port: int) -> None:
-    start_http_server(port)

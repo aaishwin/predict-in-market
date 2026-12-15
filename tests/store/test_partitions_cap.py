@@ -36,23 +36,23 @@ def retention_of(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _pinned_registry(retention_of: Any) -> None:
+def pinned_registry(retention_of: Any) -> None:
     retention_of("trade", Interval.DAILY, TRADE_RETENTION)
     retention_of("book_snapshot_index", Interval.DAILY, BOOK_RETENTION)
     retention_of("raw_segment", Interval.MONTHLY, None)
     retention_of("resolution", Interval.MONTHLY, None)
 
 
-def _start_of(table: str, name: str) -> date:
+def start_of(table: str, name: str) -> date:
     parts = name[len(table) + 1 :].split("_")
     year, month = int(parts[0]), int(parts[1])
     day = int(parts[2]) if PARTITIONED[table].interval is Interval.DAILY else 1
     return date(year, month, day)
 
 
-def _assert_window_invariants(table: str, existing: list[str], window: Window) -> None:
+def assert_window_invariants(table: str, existing: list[str], window: Window) -> None:
     today = partition_start(table, TODAY)
-    attached = {_start_of(table, name) for name in existing}
+    attached = {start_of(table, name) for name in existing}
     assert len(window.create) <= MAX_CREATE_PER_RUN, window.create
     assert window.create == tuple(sorted(window.create)), "create must stay sorted"
     assert window.deferred >= 0
@@ -221,7 +221,7 @@ def test_invariant_sweep(table: str, case: str) -> None:
 
     window = plan_window(table, TODAY, existing)
 
-    _assert_window_invariants(table, existing, window)
+    assert_window_invariants(table, existing, window)
 
 
 @pytest.mark.parametrize("table", ["raw_segment", "trade"])
@@ -296,7 +296,9 @@ def test_main_prints_the_deferred_count(monkeypatch: pytest.MonkeyPatch, capsys:
             return None
 
     stub = types.ModuleType("pme.platform.settings")
-    stub.settings = types.SimpleNamespace(postgres_dsn="postgresql://stub/stub")  # type: ignore[attr-defined]
+    stub.settings = types.SimpleNamespace(  # type: ignore[attr-defined]
+        postgres_dsn="postgresql://stub/stub"
+    )
     monkeypatch.setitem(sys.modules, "pme.platform.settings", stub)
     monkeypatch.setattr(psycopg, "connect", lambda *a, **k: FakeConnection())
     monkeypatch.setattr(
@@ -362,7 +364,7 @@ def test_a_real_run_reports_the_windows_deferred_total(
         return Result()
 
     monkeypatch.setattr(module, "plan_window", lambda table, now, existing: windows.pop(0))
-    monkeypatch.setattr(module, "_children", lambda conn, table: [])
+    monkeypatch.setattr(module, "children", lambda conn, table: [])
 
     result = module.partition_maintenance(FakeConnection(), now=TODAY)  # type: ignore[arg-type]
 
@@ -374,7 +376,7 @@ def test_a_real_run_reports_the_windows_deferred_total(
 @pytest.mark.integration
 @pytest.mark.postgres
 def test_db_a_capped_run_never_creates_an_attached_child(scratch_db: Any) -> None:
-    from tests.store.test_partitions import children_of, scratch_connection, scratch_parents
+    from test_partitions import children_of, scratch_connection, scratch_parents
 
     with scratch_parents(scratch_db), scratch_connection(scratch_db) as conn:
         conn.execute(
@@ -385,6 +387,7 @@ def test_db_a_capped_run_never_creates_an_attached_child(scratch_db: Any) -> Non
             "CREATE TABLE trade_2026_03_03 PARTITION OF trade "
             "FOR VALUES FROM ('2026-03-03') TO ('2026-03-04')"
         )
+        conn.commit()
 
         result = partition_maintenance(conn, now=TODAY)
 

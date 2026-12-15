@@ -5,7 +5,7 @@ import pytest
 from pme.platform.clock import Clock, FakeClock, SystemClock
 
 
-def _members(protocol: type) -> set[str]:
+def members(protocol: type) -> set[str]:
     return {name for name in vars(protocol) if not name.startswith("_")}
 
 
@@ -57,7 +57,7 @@ def test_system_clock_wall_reading_is_plausible_epoch_seconds() -> None:
 
 
 def test_fake_clock_satisfies_the_clock_protocol() -> None:
-    declared = _members(Clock)
+    declared = members(Clock)
 
     for implementation in (FakeClock(), SystemClock()):
         for name in declared:
@@ -67,4 +67,4 @@ def test_fake_clock_satisfies_the_clock_protocol() -> None:
 
 
 def test_the_protocol_names_the_two_readings_the_age_gate_uses() -> None:
-    assert _members(Clock) == {"now_s", "monotonic_s"}
+    assert members(Clock) == {"now_s", "monotonic_s"}
