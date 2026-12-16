@@ -20,6 +20,7 @@ __all__ = [
     "PageRefusal",
     "PageResponse",
     "PagesFactory",
+    "RecordingWriter",
     "TerminalKind",
     "Termination",
     "Walk",
@@ -104,6 +105,22 @@ class FrameWriter(Protocol):
     # BronzeWriter returns the persisted Segments: [] when the object store put, the staging
     # or the raw_segment insert failed, and one Segment per frame otherwise.
     def write_batch(self, frames: Sequence[RawFrame]) -> Sequence[object]: ...
+
+
+class RecordingWriter:
+    """Delegates write_batch to the real writer and records the frames it persisted."""
+
+    def __init__(self, inner: FrameWriter, frames: list[RawFrame]) -> None:
+        self.inner = inner
+        self.frames = frames
+
+    def write_batch(self, frames: Sequence[RawFrame]) -> Sequence[object]:
+        written = self.inner.write_batch(frames)
+        # BronzeWriter returns [] when the put, the staging or the raw_segment insert failed,
+        # so only a non-empty result means the frames reached bronze.
+        if written:
+            self.frames.extend(frames)
+        return written
 
 
 class TerminalKind(StrEnum):

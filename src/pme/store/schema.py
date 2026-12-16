@@ -99,6 +99,14 @@ venue_event = declare(
     *columns(sa.Text, "category", nullable=True),
     *columns(sa.BigInteger, "open_ts_ms", "close_ts_ms", nullable=True),
     *columns(sa.Text, "status", nullable=True),
+    *columns(
+        sa.Boolean,
+        "enable_neg_risk",
+        "neg_risk_augmented",
+        "mutually_exclusive",
+        nullable=True,
+    ),
+    *columns(sa.Text, "collateral_return_type", nullable=True),
     *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
     sa.PrimaryKeyConstraint("venue", "venue_id", name="pk_venue_event"),
 )
@@ -107,7 +115,17 @@ market = declare(
     sa.Column("market_id", sa.Text, primary_key=True),
     *columns(sa.Text, "venue", "venue_market_id"),
     *columns(sa.Text, "venue_series_id", nullable=True),
+    *columns(
+        sa.Text,
+        "venue_event_id",
+        "question_id",
+        "neg_risk_market_id",
+        "neg_risk_request_id",
+        nullable=True,
+    ),
     *columns(sa.Text, "market_type", "group_role", "status"),
+    *columns(sa.Integer, "group_cardinality", default="1"),
+    *columns(sa.Text, "group_semantics", default="'independent'"),
     *columns(sa.DateTime(timezone=True), "created_at", default="now()"),
     *columns(sa.DateTime(timezone=True), "updated_at", default="now()"),
     sa.PrimaryKeyConstraint("market_id", name="pk_market"),
@@ -116,6 +134,13 @@ market = declare(
 )
 add_enum_check(market, "group_role", tuple(member.value for member in enums.GroupRole))
 add_enum_check(market, "status", tuple(member.value for member in enums.MarketStatus))
+add_enum_check(market, "group_semantics", tuple(member.value for member in enums.GroupSemantics))
+add_check(
+    market,
+    "group_role_cardinality",
+    "(group_role = 'WHOLE' AND group_cardinality = 1) "
+    "OR (group_role = 'MEMBER' AND group_cardinality >= 2)",
+)
 market_version = declare(
     "market_version",
     sa.Column("version_id", sa.BigInteger, sa.Identity(always=True), primary_key=True),

@@ -7,6 +7,8 @@ Alembic revision files for the Postgres schema. One linear chain.
 - `0001_initial.py`: venue, market, market_version, outcome, book_head and partition helpers.
 - `0002_bulk_tables.py`: partitioned bulk tables (`raw_segment`, `book_snapshot_index`, `trade`, `resolution`) and lookup tables.
 - `0003_age_basis_and_sha256_checks.py`: `book_head.age_basis` default and sha256 checks.
+- `0004_pipeline_check_and_ingest_checkpoint.py`: `pipeline_check.observed_at_ms` key and `mode`, plus the `ingest_checkpoint` table.
+- `0005_identity_columns.py`: Phase 9 identity columns on `venue_event` and `market`, with the `group_semantics` and `group_role_cardinality` checks.
 
 ## How the pieces connect
 

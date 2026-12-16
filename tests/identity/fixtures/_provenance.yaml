@@ -1,0 +1,432 @@
+---
+# Provenance for the Phase 9 identity fixtures in this directory.
+#
+# Why this file exists: a fixture with no provenance is an assertion nobody
+# can re-derive. Every entry names the endpoint it came from, the HTTP status,
+# and when it was captured. A test can tell a venue change from a hand-edited
+# fixture only if the capture says where the bytes came from.
+#
+# Two kinds are on record. `kind: recorded` means real venue bytes, captured
+# by `_capture.py` from the public unauthenticated endpoints on 2026-12-16.
+# `kind: doc-derived` means the shape could not be observed live on that date;
+# the entry names the recorded file it was built from and the exact edit. A
+# doc-derived file is an assertion about a documented shape, never an
+# observation of the venue, and a live probe that disagrees with one wins.
+#
+# Some recorded files carry a constructed envelope: the venue has no endpoint
+# that returns exactly the 200 complete markets this task needs, so the
+# envelope `{"markets": [...]}` or `{"events": [...]}` was assembled from
+# recorded response elements. Every element object is verbatim venue JSON;
+# each such entry says so in `note`.
+#
+# Gamma served the two keyset pages and the events keyset page gzip-encoded
+# (the venue answers 406 `gzip_required` above limit=50 without the header).
+# The stored bytes are the decoded JSON body; no other change was applied.
+#
+# Long quoted URLs use YAML's trailing-backslash continuation, the pattern
+# tests/venues/kalshi/fixtures/_provenance.yaml already uses: the backslash
+# joins the lines with no space, so the value is one exact URL.
+
+schema_version: 1
+fixture_dir: tests/identity/fixtures
+captured_by: tests/identity/fixtures/_capture.py
+captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+captured_hosts:
+  - api.elections.kalshi.com
+  - gamma-api.polymarket.com
+
+files:
+
+  # --- Kalshi 200-market sample ------------------------------------------
+
+  - file: kalshi_markets_200.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/markets?\
+          limit=200&status=open&mve_filter=exclude&event_ticker=<event_ticker>"
+    queries: >-
+      13 GETs, one per event_ticker, in this order: KXUSDHKDAH-26DEC160100,
+      KXUSDKRWAH-26DEC160100, KXUSDMYRAH-26DEC160100, KXUSDPHPAH-26DEC160100,
+      KXUSDSGDAH-26DEC160100, KXUSDTWDAH-26DEC160100, KXUSDZARAH-26DEC160100,
+      KXNCAAWBTOTAL-26DEC15MURRBELL, KXNCAAWBSPREAD-26DEC15FAUUCF,
+      KXNCAAWBSPREAD-26DEC15UMESLAS, KXBTCMAXH-BTC-26DEC1520,
+      KXBTCMINH-BTC-26DEC1520, KXETHMAXH-ETH-26DEC1520
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 521041
+    sha256: a6996a57f059dc634a29051c9389c834cf9d9276949dbe63df3cded1b386c9c3
+    note: >-
+      ASSEMBLED ENVELOPE: `{"markets": [ ... ]}` written by the capture tool
+      from the 13 per-event pages above, concatenated in event order. Every
+      market object is a verbatim element of one of those responses. Exactly
+      200 distinct tickers, every one market_type binary, status active, and no
+      mve_collection_ticker. Complete events only: each event's page returns
+      the event's whole market set with no cursor, so group_cardinality equals
+      the venue's member count (20/16/10/8 markets per event).
+    load_bearing: >-
+      the 95 percent outcome-pair bar, the Kalshi group cardinality, and the
+      Kalshi venue_series_id carried from the event
+
+  - file: kalshi_events_200.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/events/\
+          <event_ticker>"
+    queries: >-
+      13 GETs, one per event_ticker listed for kalshi_markets_200.json, same
+      order.
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 6441
+    sha256: ed3f2df838476341ab635d43200c6b4596da806608c398f6055a12669bdb324a
+    note: >-
+      ASSEMBLED ENVELOPE: `{"events": [ ... ]}` holding the verbatim `event`
+      object of each single-event response. The response's sibling `markets`
+      array was dropped; membership and cardinality for Kalshi come from the
+      markets frame, not from the event payload. All 13 events are
+      collateral_return_type DIRECNET (seven) or empty (six) with
+      mutually_exclusive false, so the resolved members are expected MEMBER,
+      independent, not one_yes.
+
+  - file: kalshi_series_200.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/series/KXUSDHKDAH"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 1517
+    sha256: 552788008c69fa0ab0db4c0d71411bbf33affbb4f87c25a9a2d28ebb4abc9a28
+    note: >-
+      WRAPPED: the single-series response is `{"series": {...}}`; the resolver
+      reads series from a list walk shaped `{"series": [ ... ]}`, so the object
+      is wrapped in a one-element list. The object itself is verbatim.
+
+  # --- Kalshi shape fixtures ---------------------------------------------
+
+  - file: kalshi_mecnet_event.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/events/\
+          KXESOCCERGAME-26DEC152145ANDRFRAN"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 490
+    sha256: 7d4f1c61e446982e79141c13414736fad233e6f3b2a33f26a0c7be32d098ca90
+    note: >-
+      WRAPPED: the verbatim `event` object of the single-event response, in a
+      one-element `{"events": [ ... ]}` envelope. collateral_return_type MECNET
+      and mutually_exclusive true, series_ticker KXESOCCERGAME, three member
+      markets.
+
+  - file: kalshi_mecnet_markets.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/markets?\
+          limit=200&status=open&mve_filter=exclude&event_ticker=\
+          KXESOCCERGAME-26DEC152145ANDRFRAN"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 6889
+    sha256: de09a0a1aebd71e97aa05bef84549f5894ad2d412f179742a1041695a056de65
+    note: >-
+      verbatim page: the event's complete market set (3 tickers: -TIE, -FRAN,
+      -ANDR), no cursor, all binary and active.
+
+  - file: kalshi_mecnet_series.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/series/\
+          KXESOCCERGAME"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 1882
+    sha256: 426cb6060bad1197f488cc26d9e440149d04261b0dd382c927ecf49d67e58f16
+    note: >-
+      WRAPPED: the verbatim `series` object of `{"series": {...}}` in a
+      one-element `{"series": [ ... ]}` list, the key the resolver walks.
+
+  - file: kalshi_poll_event.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/events/\
+          KXNBBGAME-26DEC171730SJCUNIC"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 691
+    sha256: fc5a929f101bad1dbcd1cb31f9b6611cdff8add6351d9f89b4103acd7fb79ccf
+    note: >-
+      WRAPPED: verbatim `event` object in a one-element `{"events": [ ... ]}`
+      envelope. The event frame both polls share: MECNET, mutually_exclusive
+      true, 2 live markets.
+
+  - file: kalshi_poll1_markets.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/markets?\
+          limit=200&status=open&mve_filter=exclude&event_ticker=\
+          KXNBBGAME-26DEC171730SJCUNIC"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 4307
+    sha256: a4b0b559fc08b2a1f1ff376a7e987b38a345aa55ac9601ac8c7d9e97cfa4e62d
+    note: >-
+      verbatim page: the event's 2 markets (-UNIC, -SJC), so poll 1 gives every
+      member group_cardinality 2, MEMBER, one_yes.
+
+  - file: kalshi_poll2_markets.json
+    kind: doc-derived
+    endpoint: "constructed from kalshi_poll1_markets.json"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 2156
+    sha256: 12c4c337edc08c3527cd0389a7f44e25bcc51a54052f81a9cc65b38cf14e7230
+    source: kalshi_poll1_markets.json
+    note: >-
+      DOC-DERIVED poll 2. The venue did not change between two live polls (the
+      same two markets are active), so poll 2 is the poll 1 page with the
+      second market (KXNBBGAME-26DEC171730SJCUNIC-SJC) removed:
+      `{"markets": [ markets[0] ]}`. One fewer member, the task's example. The
+      surviving market KXNBBGAME-26DEC171730SJCUNIC-UNIC keeps its object
+      verbatim; its cardinality must fall 2 -> 1 and its role MEMBER -> WHOLE.
+    load_bearing: >-
+      the cardinality-change acceptance proof: write_identity(poll 1) then
+      write_identity(poll 2) must leave one market row per market carrying
+      poll 2's group_role, group_cardinality and group_semantics
+
+  - file: kalshi_combo_markets.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/markets?\
+          limit=2&status=open"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 8506
+    sha256: 5d357126f3e44593783a5bd53e883a1840a5c05119ae3b0bf2369c3d4330b18a
+    note: >-
+      verbatim page WITHOUT mve_filter, so the two returned markets are combos:
+      mve_collection_ticker KXMVECROSSCATEGORY-R set and market_type still
+      binary.
+
+  - file: kalshi_combo_events.json
+    kind: recorded
+    endpoint: "https://api.elections.kalshi.com/trade-api/v2/events/\
+          <event_ticker>"
+    queries: >-
+      2 GETs: KXMVECROSSCATEGORY-S2026YLYEZUUGZ43CH62D and
+      KXMVECROSSCATEGORY-S2026YZJ2NGTB26J5PLKT
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 1124
+    sha256: 47c0eaf3234fa1de3ecb345f003459fb8e5769f2c2f9c37ad639faf42085f3de
+    note: >-
+      ASSEMBLED ENVELOPE: the two verbatim `event` objects in
+      `{"events": [ ... ]}`. Needed so the combo markets reach resolve_market,
+      because a market with no event is EVENT_UNKNOWN before the combo rule
+      runs.
+
+  - file: kalshi_scalar_market.json
+    kind: doc-derived
+    endpoint: "constructed from kalshi_poll1_markets.json"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 2156
+    sha256: 2a7e5d299e01d6c9ce155552eb4745eb849d17b4ed8291ed0f9a188984db83be
+    source: kalshi_poll1_markets.json
+    note: >-
+      DOC-DERIVED scalar market: the first market object of
+      kalshi_poll1_markets.json (KXNBBGAME-26DEC171730SJCUNIC-UNIC) with
+      market_type changed "binary" -> "scalar", wrapped as
+      `{"markets": [ ... ]}`. No scalar market could be observed live: a probe
+      on 2026-12-16 read market_type over 1,600 open markets, 4,000 settled
+      markets, 3,094 markets nested in 600 events, and 8 named series
+      (KXBTCMAXY, KXETHMAXY, KXINXMAXY, KXHIGHNY and others) and every one was
+      binary; the market_type=scalar query parameter is ignored by the venue.
+      The event frame is kalshi_poll_event.json, whose event_ticker matches
+      this market. A live scalar payload replaces this file.
+    load_bearing: >-
+      the SCALAR_MARKET unresolved reason
+
+  # --- Polymarket 200-market sample --------------------------------------
+
+  - file: polymarket_markets_keyset_1.json
+    kind: recorded
+    endpoint: "https://gamma-api.polymarket.com/markets/keyset?limit=100"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 550075
+    sha256: 48a37faa9fb6992dd59da981e825a8c9686cb4bd6f4ea4798f234b5288d27a3a
+    note: >-
+      verbatim keyset page 1 (`{"markets": [...], "next_cursor": ...}`), served
+      gzip-encoded and stored decoded. 100 markets, every version v1, closed
+      false.
+
+  - file: polymarket_markets_keyset_2.json
+    kind: recorded
+    endpoint: "https://gamma-api.polymarket.com/markets/keyset?limit=100&\
+          after_cursor=<next_cursor of polymarket_markets_keyset_1.json>"
+    queries: >-
+      after_cursor is the verbatim `next_cursor` value of
+      polymarket_markets_keyset_1.json, 216 base64url characters.
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 574973
+    sha256: f7b2121b49b4c7d53996c4d2bd17de704ebe833b5f9361eaf09e90bff450ccb9
+    note: >-
+      verbatim keyset page 2, stored decoded from gzip. 100 further markets,
+      ids 561266..618456, no overlap with page 1, every version v1.
+
+  - file: polymarket_events_keyset_200.json
+    kind: recorded
+    endpoint: "https://gamma-api.polymarket.com/events/keyset?limit=100&\
+          id=30828&id=30829&id=31195&id=31552&id=31875&id=33228&id=33705&\
+          id=34044&id=34052&id=34053&id=34348&id=34349&id=36173&id=48292&\
+          id=48802&id=51456&id=52130"
+    queries: >-
+      the 17 `id` values are the events nested under the 200 sampled markets'
+      own `events` arrays; the response envelope is `{"events": [...]}` with no
+      next_cursor (terminal).
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 1603170
+    sha256: d3d72575146f704eb822a654c5d432c59cbb1fa86e74508b7fc80e8a86b32962
+    note: >-
+      verbatim keyset response, stored decoded from gzip. Membership for
+      Polymarket comes from each event's nested `markets[].id` only: all 200
+      sampled market ids are listed by exactly one of these 17 events, and 255
+      further nested markets are not in the markets frames. Six events carry
+      enableNegRisk true.
+
+  # --- Polymarket shape fixtures -----------------------------------------
+
+  - file: polymarket_v1_market.json
+    kind: recorded
+    endpoint: "https://gamma-api.polymarket.com/markets/keyset?limit=100&\
+          id=559651"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 5954
+    sha256: 450c191a2ca413a2fb42a88d0319c95c0621603f31d06952267cbb04d1b7c5b3
+    note: >-
+      verbatim keyset response: one v1 market (id 559651). It carries BOTH a
+      `clobTokenIds` JSON string and a populated `positionIds` array, so it
+      proves the v1 rule picks clobTokenIds and ignores positionIds.
+
+  - file: polymarket_v1_event.json
+    kind: recorded
+    endpoint: "https://gamma-api.polymarket.com/events/keyset?limit=100&\
+          id=30828"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 6790
+    sha256: adeeef250d4b457884b19203797b625d64559d2da026812e7ae60effb1393edf
+    note: >-
+      verbatim keyset response: event 30828, whose nested markets array lists
+      exactly market 559651. The membership frame for the v1 and both v2
+      fixtures.
+
+  - file: polymarket_v2_market.json
+    kind: doc-derived
+    endpoint: "constructed from polymarket_v1_market.json"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 5953
+    sha256: eaa6bb612cca65f59538912d63196e372e285d411ce56cd1c23c61ede75c8b89
+    source: polymarket_v1_market.json
+    note: >-
+      DOC-DERIVED v2 market: market 559651 of polymarket_v1_market.json with
+      the single field `version` changed "v1" -> "v2", wrapped as
+      `{"markets": [ ... ]}`. `positionIds` is the venue's own array from the
+      recorded object, and `clobTokenIds` is left populated so a wrong v1/v2
+      branch fails on the token values. No v2 market was served live: a
+      2026-12-16 probe read `version` over 900 keyset markets (closed true and
+      false) and all were v1. If the venue serves a v2 market, replace this
+      file with the capture.
+    load_bearing: >-
+      the v2 rule, where the token pair comes from positionIds
+
+  - file: polymarket_v2_null_clob_market.json
+    kind: doc-derived
+    endpoint: "constructed from polymarket_v2_market.json"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 5789
+    sha256: 7160d99a45590333abb558aae04edf161e79adc7fc4898cd4d6e4d18e5b57dc3
+    source: polymarket_v2_market.json
+    note: >-
+      DOC-DERIVED v2 market with `clobTokenIds: null`: the market of
+      polymarket_v2_market.json with the single field `clobTokenIds` set to
+      null, wrapped as
+      `{"markets": [ ... ]}`. Cannot be observed live while the venue serves no
+      v2 market. Proves a v2 market resolves through positionIds even when
+      clobTokenIds is null.
+    load_bearing: >-
+      the TOKEN_IDS_MISSING boundary, where null clobTokenIds on a v2 market is
+      not a refusal
+
+  - file: polymarket_negrisk_event.json
+    kind: recorded
+    endpoint: "https://gamma-api.polymarket.com/events/keyset?limit=100&\
+          id=33228"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 55899
+    sha256: 149fcf39f99ba9fdf4e0783910cde36fd207c41c9eef5e93bc04613c7f614c09
+    note: >-
+      verbatim keyset response: event 33228 ("Which party wins 2028 US
+      Presidential Election"), enableNegRisk true, negRiskAugmented true, 15
+      nested markets.
+
+  - file: polymarket_negrisk_markets.json
+    kind: recorded
+    endpoint: "constructed from polymarket_negrisk_event.json"
+    http_status: 200
+    captured_at: "2026-12-16T00:02:01Z..2026-12-16T00:02:48Z"
+    bytes: 52471
+    sha256: 20533e43bb6a86249556f4524a017f69fca33248c106a4d649da8564b189a611
+    note: >-
+      ASSEMBLED ENVELOPE: `{"markets": [ ... ]}` of the 15 nested market
+      objects of event 33228, verbatim and in event order. The venue offers no
+      market-endpoint capture for the whole set: `/markets/keyset?id=` and
+      `/markets?id=` returned 2 of the 15 ids in a 2026-12-16 probe. Each
+      object is still verbatim venue JSON (every one v1, negRisk true).
+
+# ---------------------------------------------------------------------------
+# What the live probes did and did not find on 2026-12-16, so a reader knows
+# which doc-derived files are waiting for a real capture.
+# ---------------------------------------------------------------------------
+probe_findings:
+
+  - id: PROBE-1
+    question: does the venue serve a v2 market today?
+    answer: no
+    evidence: >-
+      900 keyset markets (500 closed=false, 400 closed=true across four calls)
+      and 100 events-nested markets were read for `version`; every one was
+      "v1". The two 200-market keyset pages in this directory are also all v1.
+
+  - id: PROBE-2
+    question: does the venue serve a market_type scalar market today?
+    answer: no
+    evidence: >-
+      1,600 open markets, 4,000 settled markets, 3,094 markets nested in 600
+      events and the series KXBTCMAXY, KXETHMAXY, KXINXMAXY and KXHIGHNY were
+      read for market_type; every one was binary. `market_type=scalar` is
+      accepted as a query parameter and ignored.
+
+  - id: PROBE-3
+    question: can one recorded markets page carry complete events for Kalshi?
+    answer: no, not at 200 markets
+    evidence: >-
+      a live `GET /markets?limit=200&status=open&mve_filter=exclude` page
+      references 20+ events, and 30 of them were only partly sampled on the
+      page (for example 2 of 64 markets of KXNHLGOAL-26DEC15CARCBJ). Sampling
+      per-event pages (`event_ticker=<ticker>`) is the only way to keep
+      group_cardinality equal to the venue's member count.
+
+  - id: PROBE-4
+    question: does `GET /events/keyset?id=` filter by id?
+    answer: yes, and it returns the normal keyset envelope
+    evidence: >-
+      `events/keyset?limit=100&id=30828&id=30829...` returned the 17 requested
+      events as `{"events": [...]}` with no next_cursor, so the Polymarket
+      events frame needed no envelope reshaping.
+
+  - id: PROBE-5
+    question: does `GET /markets/keyset?id=` filter by id?
+    answer: partially
+    evidence: >-
+      a single id returns its market, but 15 ids returned only 2 markets
+      (565064, 565065), and `id=565070` alone returned an empty markets list.
+      The negRisk markets frame is therefore built from the event's nested
+      market objects instead.

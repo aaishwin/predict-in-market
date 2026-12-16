@@ -10,11 +10,15 @@ from typing import TYPE_CHECKING, Final
 import more_itertools
 import psycopg
 
+from pme.bronze.segment import RawFrame
 from pme.contracts.enums import PipelineMode
+from pme.contracts.identity import IdentityBatch
+from pme.identity.resolver import resolve
 from pme.ingest.checkpoint import PostgresJournal, WalkJournal, prepare
 from pme.ingest.poller import (
     BRONZE_WRITE_FAILED,
     FrameWriter,
+    RecordingWriter,
     Walk,
     WalkResult,
     finish_walk,
@@ -98,12 +102,19 @@ async def run_cycle(
     with_books: bool = False,
     mode: PipelineMode = PipelineMode.LIVE,
     should_stop: Callable[[], bool] | None = None,
+    on_canonical: Callable[[IdentityBatch], None] | None = None,
 ) -> tuple[WalkResult, ...]:
+    recorded: list[RawFrame] = []
+    channel_writers: Mapping[str, FrameWriter] = (
+        {channel: RecordingWriter(writers[channel], recorded) for channel in DISCOVERY_CHANNELS}
+        if on_canonical is not None
+        else writers
+    )
     results: list[WalkResult] = []
     markets = await run_walk(
         walk=MARKETS_WALK,
         pages=lambda cursor: walk_markets(client, cursor=cursor),
-        writer=writers[MARKETS_WALK.channel],
+        writer=channel_writers[MARKETS_WALK.channel],
         journal=journal,
         clock=clock,
         mode=mode,
@@ -112,24 +123,23 @@ async def run_cycle(
     results.append(markets)
     if stop_requested(should_stop):
         return tuple(results)
-    results.append(
-        await run_walk(
-            walk=EVENTS_WALK,
-            pages=lambda cursor: walk_events(client, cursor=cursor),
-            writer=writers[EVENTS_WALK.channel],
-            journal=journal,
-            clock=clock,
-            mode=mode,
-            should_stop=should_stop,
-        )
+    events = await run_walk(
+        walk=EVENTS_WALK,
+        pages=lambda cursor: walk_events(client, cursor=cursor),
+        writer=channel_writers[EVENTS_WALK.channel],
+        journal=journal,
+        clock=clock,
+        mode=mode,
+        should_stop=should_stop,
     )
+    results.append(events)
     if stop_requested(should_stop):
         return tuple(results)
     results.append(
         await run_walk(
             walk=SERIES_WALK,
             pages=lambda cursor: walk_series(client, cursor=cursor),
-            writer=writers[SERIES_WALK.channel],
+            writer=channel_writers[SERIES_WALK.channel],
             journal=journal,
             clock=clock,
             mode=mode,
@@ -138,6 +148,30 @@ async def run_cycle(
     )
     if stop_requested(should_stop):
         return tuple(results)
+    # A resumed walk's tee holds only the tail of the catalogue, so group_cardinality
+    # would come from a partial count; only a full markets and events walk resolves.
+    if (
+        on_canonical is not None
+        and markets.complete
+        and events.complete
+        and not markets.resumed
+        and not events.resumed
+    ):
+        batch = resolve(KALSHI, recorded)
+        _log.info(
+            "ingest.identity.batch",
+            extra={
+                "venue": batch.venue,
+                "markets": len(batch.markets),
+                "unresolved": len(batch.unresolved),
+            },
+        )
+        try:
+            on_canonical(batch)
+        except Exception:
+            # A canonical write failure must not kill the poll loop or lose the bronze frames
+            # and checkpoints already committed; the next cycle runs the pass again.
+            _log.exception("ingest.identity.failed", extra={"venue": batch.venue})
     # A partial catalogue would set a baseline smaller than the venue's, so the expensive
     # channel only sweeps the tickers of a walk that reached its end.
     if with_books and markets.complete and not markets.resumed and markets.ids:
@@ -244,6 +278,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 async def serve(args: argparse.Namespace, *, settings: "Settings", stop: threading.Event) -> int:
     from pme.bronze.writer import BronzeWriter
+    from pme.store.market import write_identity
 
     clock = SystemClock()
     budget = InProcessBudget.for_lane(settings.kalshi_tier_tokens_per_s_rest, clock)
@@ -255,6 +290,18 @@ async def serve(args: argparse.Namespace, *, settings: "Settings", stop: threadi
         channel: BronzeWriter(venue=KALSHI, channel=channel, settings=settings, clock=clock)
         for channel in channels
     }
+
+    def sink(batch: IdentityBatch) -> None:
+        conflicts = write_identity(conn, batch)
+        if conflicts:
+            _log.warning(
+                "identity.token_conflicts",
+                extra={
+                    "venue": batch.venue,
+                    "conflicts": [conflict.venue_market_id for conflict in conflicts],
+                },
+            )
+
     try:
         while True:
             prepare(conn, clock)
@@ -266,6 +313,7 @@ async def serve(args: argparse.Namespace, *, settings: "Settings", stop: threadi
                 capacity_tokens_per_s=budget.capacity_tokens_per_s,
                 with_books=args.with_books,
                 should_stop=stop.is_set,
+                on_canonical=sink,
             )
             for result in results:
                 _log.info(

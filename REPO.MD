@@ -18,6 +18,12 @@ Sibling layers never import each other; `contracts` and `platform` are both bott
 
 `tests/architecture/test_import_contract.py` checks the contract, and every source directory must appear in `.importlinter`.
 
+## Identity pass
+
+`src/pme/identity/` resolves one venue's teed discovery frames into canonical records through `resolve(venue, frames)`; `resolve` takes a structural `Frame` protocol instead of importing `pme.bronze.segment`, and `pme.identity` reaches `pme.contracts`. After a complete, non-resumed markets and events walk, `store.market.write_identity` upserts four canonical tables in one transaction: `venue_series`, `venue_event`, `market` (`market_id = f"{venue}:{venue_market_id}"`) and `outcome` (two rows per market).
+
+`group_role`, `group_cardinality` and `group_semantics` come from `identity.groups.derive_group`: `WHOLE` with cardinality 1, or `MEMBER` with the event's market count and `one_yes` or `independent` semantics. Cardinality is a per-cycle snapshot on `market`, not versioned history. `market_version` stays empty until Phase 10; unresolved `IdentityReason` rows are returned in process, not persisted.
+
 ## Shared conventions
 
 - Money is integer micros (`price_micros` 0..1_000_000). `contracts/` and `pricing/` hold no float or Fraction.

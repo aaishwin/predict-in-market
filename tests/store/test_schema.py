@@ -15,6 +15,7 @@ from pme.contracts.enums import (
     BookStatus,
     Comparator,
     GroupRole,
+    GroupSemantics,
     MarketStatus,
     PipelineMode,
     QtyBasis,
@@ -45,6 +46,7 @@ PARTITIONED_TABLES = ("raw_segment", "book_snapshot_index", "trade", "resolution
 
 ENUM_COLUMNS = (
     ("market", "group_role", GroupRole),
+    ("market", "group_semantics", GroupSemantics),
     ("market", "status", MarketStatus),
     ("market_version", "group_role", GroupRole),
     ("market_version", "comparator", Comparator),
@@ -349,3 +351,53 @@ def test_the_age_basis_check_still_allows_both_bases() -> None:
     literals = check_literals("book_head", "age_basis")
 
     assert literals == {"VENUE", "RECEIVE"}
+
+
+def test_venue_event_identity_columns_are_nullable_and_defaultless() -> None:
+    table = metadata.tables["venue_event"]
+
+    for name in ("enable_neg_risk", "neg_risk_augmented", "mutually_exclusive"):
+        column = table.c[name]
+        assert isinstance(column.type, sa.Boolean), name
+        assert column.nullable is True, name
+        assert column.server_default is None, name
+
+    collateral = table.c.collateral_return_type
+    assert isinstance(collateral.type, sa.Text)
+    assert collateral.nullable is True
+    assert collateral.server_default is None
+
+
+def test_market_identity_columns_are_nullable_text() -> None:
+    table = metadata.tables["market"]
+
+    for name in ("venue_event_id", "question_id", "neg_risk_market_id", "neg_risk_request_id"):
+        column = table.c[name]
+        assert isinstance(column.type, sa.Text), name
+        assert column.nullable is True, name
+        assert column.server_default is None, name
+
+
+def test_market_group_columns_are_not_null_with_their_defaults() -> None:
+    table = metadata.tables["market"]
+
+    cardinality = table.c.group_cardinality
+    assert isinstance(cardinality.type, sa.Integer)
+    assert cardinality.nullable is False
+    assert isinstance(cardinality.server_default, sa.DefaultClause)
+    assert str(cardinality.server_default.arg) == "1"
+
+    semantics = table.c.group_semantics
+    assert isinstance(semantics.type, sa.Text)
+    assert semantics.nullable is False
+    assert isinstance(semantics.server_default, sa.DefaultClause)
+    assert str(semantics.server_default.arg) == "'independent'"
+
+
+def test_market_pins_group_role_to_its_cardinality() -> None:
+    constraint = check("market", "market_group_role_cardinality_check")
+
+    assert str(constraint.sqltext) == (
+        "(group_role = 'WHOLE' AND group_cardinality = 1) "
+        "OR (group_role = 'MEMBER' AND group_cardinality >= 2)"
+    )

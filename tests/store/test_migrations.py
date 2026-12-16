@@ -18,6 +18,7 @@ from pme.contracts.enums import (
     BookStatus,
     Comparator,
     GroupRole,
+    GroupSemantics,
     MarketStatus,
     PipelineMode,
     QtyBasis,
@@ -49,6 +50,7 @@ INSERT_VERSION: Final[str] = (
 
 ENUM_COLUMNS: tuple[tuple[str, str, Any], ...] = (
     ("market", "group_role", GroupRole),
+    ("market", "group_semantics", GroupSemantics),
     ("market", "status", MarketStatus),
     ("market_version", "group_role", GroupRole),
     ("market_version", "comparator", Comparator),
@@ -62,6 +64,28 @@ ENUM_COLUMNS: tuple[tuple[str, str, Any], ...] = (
     ("trade", "qty_basis", QtyBasis),
     ("trade", "taker_side", TakerSide),
     ("pipeline_check", "mode", PipelineMode),
+)
+
+IDENTITY_COLUMNS: Final[dict[str, dict[str, tuple[str, str, str | None]]]] = {
+    "venue_event": {
+        "enable_neg_risk": ("boolean", "YES", None),
+        "neg_risk_augmented": ("boolean", "YES", None),
+        "mutually_exclusive": ("boolean", "YES", None),
+        "collateral_return_type": ("text", "YES", None),
+    },
+    "market": {
+        "venue_event_id": ("text", "YES", None),
+        "question_id": ("text", "YES", None),
+        "neg_risk_market_id": ("text", "YES", None),
+        "neg_risk_request_id": ("text", "YES", None),
+        "group_cardinality": ("integer", "NO", "1"),
+        "group_semantics": ("text", "NO", "'independent'::text"),
+    },
+}
+
+IDENTITY_CHECKS: Final[tuple[tuple[str, str], ...]] = (
+    ("market", "market_group_semantics_check"),
+    ("market", "market_group_role_cardinality_check"),
 )
 
 
@@ -143,6 +167,29 @@ def values(spec: Any) -> set[str]:
     return {str(argument) for argument in typing.get_args(spec)}
 
 
+def live_identity_columns(
+    conn: psycopg.Connection[Any], table: str
+) -> dict[str, tuple[str, str, str | None]]:
+    rows = conn.execute(
+        "SELECT column_name, data_type, is_nullable, column_default "
+        "FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = %s AND column_name = ANY(%s)",
+        (table, sorted(IDENTITY_COLUMNS[table])),
+    ).fetchall()
+    return {
+        str(name): (str(kind), str(nullable), None if default is None else str(default))
+        for name, kind, nullable, default in rows
+    }
+
+
+def live_constraint_names(conn: psycopg.Connection[Any], table: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT conname FROM pg_constraint WHERE conrelid = %s::regclass AND contype = 'c'",
+        (table,),
+    ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
 def live_check_literals(conn: psycopg.Connection[Any], table: str, column: str) -> set[str]:
     name = f"{table}_{column}_check"
     row = conn.execute(
@@ -207,7 +254,8 @@ def test_an_overlapping_version_is_rejected_while_a_touching_range_is_accepted(
     with scratch_db.connection() as conn:
         conn.execute(
             "INSERT INTO market (market_id, venue, venue_market_id, market_type, group_role, "
-            "status) VALUES (%s, 'kalshi', 'KXPROBE', 'binary', 'MEMBER', 'ACTIVE')",
+            "status, group_cardinality) "
+            "VALUES (%s, 'kalshi', 'KXPROBE', 'binary', 'MEMBER', 'ACTIVE', 2)",
             (market_id,),
         )
         try:
@@ -233,7 +281,8 @@ def test_a_version_range_with_an_inclusive_upper_bound_is_rejected(scratch_db: A
     with scratch_db.connection() as conn:
         conn.execute(
             "INSERT INTO market (market_id, venue, venue_market_id, market_type, group_role, "
-            "status) VALUES (%s, 'kalshi', 'KXHALF', 'binary', 'MEMBER', 'ACTIVE')",
+            "status, group_cardinality) "
+            "VALUES (%s, 'kalshi', 'KXHALF', 'binary', 'MEMBER', 'ACTIVE', 2)",
             (market_id,),
         )
         try:
@@ -480,7 +529,7 @@ def executed_constants(path: Path, function: str) -> tuple[str, ...]:
     raise AssertionError(f"{path.name} has no {function}()")
 
 
-def test_the_revision_chain_is_linear_and_ends_at_0004() -> None:
+def test_the_revision_chain_is_linear_and_ends_at_0005() -> None:
     headers: dict[str, dict[str, Any]] = {
         path.name: revision_header(path) for path in sorted(VERSIONS.glob("*.py"))
     }
@@ -488,15 +537,16 @@ def test_the_revision_chain_is_linear_and_ends_at_0004() -> None:
         str(header["revision"]): (name, header) for name, header in headers.items()
     }
 
-    assert set(by_revision) == {"0001", "0002", "0003", "0004"}
+    assert set(by_revision) == {"0001", "0002", "0003", "0004", "0005"}
     assert by_revision["0001"][1]["down_revision"] is None
     assert by_revision["0002"][1]["down_revision"] == "0001"
     assert by_revision["0003"][1]["down_revision"] == "0002"
     assert by_revision["0004"][1]["down_revision"] == "0003"
+    assert by_revision["0005"][1]["down_revision"] == "0004"
 
     referenced = {header["down_revision"] for header in headers.values()}
     heads = set(by_revision) - referenced
-    assert heads == {"0004"}, f"expected exactly one head (0004), found {sorted(heads)}"
+    assert heads == {"0005"}, f"expected exactly one head (0005), found {sorted(heads)}"
 
 
 @pytest.mark.integration
@@ -510,8 +560,56 @@ def test_downgrade_to_0003_then_upgrade_head_succeeds(scratch_db: Any) -> None:
     up = scratch_db.alembic("upgrade", "head")
     assert up.returncode == 0, up.stdout + up.stderr
     with scratch_db.connection() as conn:
-        assert revisions(conn) == ("0004",)
+        assert revisions(conn) == ("0005",)
         assert "ingest_checkpoint" in tables(conn)
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_downgrade_to_0004_then_upgrade_head_succeeds(scratch_db: Any) -> None:
+    down = scratch_db.alembic("downgrade", "0004")
+    assert down.returncode == 0, down.stdout + down.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0004",)
+        for table in IDENTITY_COLUMNS:
+            assert live_identity_columns(conn, table) == {}, table
+        for table, name in IDENTITY_CHECKS:
+            assert name not in live_constraint_names(conn, table), name
+    up = scratch_db.alembic("upgrade", "head")
+    assert up.returncode == 0, up.stdout + up.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0005",)
+        for table, expected in IDENTITY_COLUMNS.items():
+            assert live_identity_columns(conn, table) == expected, table
+        for table, name in IDENTITY_CHECKS:
+            assert name in live_constraint_names(conn, table), name
+
+
+def test_0005_adds_the_checks_under_the_names_the_metadata_builds() -> None:
+    revision = VERSIONS / "0005_identity_columns.py"
+    upgrade = executed_constants(revision, "upgrade")
+    added = [
+        statement
+        for statement in upgrade
+        if "ADD CONSTRAINT" in statement and " CHECK (" in statement
+    ]
+
+    declared = {
+        str(constraint.name): str(constraint.sqltext)
+        for constraint in metadata.tables["market"].constraints
+        if isinstance(constraint, sa.CheckConstraint)
+    }
+    checked: dict[str, str] = {}
+    for statement in added:
+        match = re.search(r"ADD CONSTRAINT (\S+) CHECK \((.*)\)$", statement)
+        assert match is not None, f"cannot read the ADD CONSTRAINT statement: {statement!r}"
+        checked[match.group(1)] = match.group(2)
+
+    assert checked == {
+        name: condition
+        for name, condition in declared.items()
+        if name in {"market_group_semantics_check", "market_group_role_cardinality_check"}
+    }
 
 
 @pytest.mark.integration

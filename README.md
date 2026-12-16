@@ -5,12 +5,12 @@ market data, matches equivalent markets across the two venues, and reports an ed
 ladder from theoretical probability deviation down to executable edge after fees,
 depth and settlement risk. Read-only: it never places an order.
 
-**State: Phases 1-8 are implemented.** The scaffold, module boundaries, typed settings,
-JSON logs, metrics endpoint, health and readiness probes, the local stack, the alert
-rules and the restore drill exist and run in CI. So do the contracts, schema and
-migrations, the bronze writer with spill, the venue adapters and parsers for both
-venues, and the REST pollers with cursor checkpoints. Identity resolution, matching,
-pricing, backtest and read routes start at Phase 9.
+**State: Phases 1-9 are implemented.** The scaffold, module boundaries, typed settings,
+JSON logs, metrics, probes, the local stack, alerts and the restore drill exist and run in
+CI. So do contracts, schema, migrations, the bronze writer with spill, both venue adapters,
+the REST pollers with cursor checkpoints, and identity resolution, which fills
+`venue_series`, `venue_event`, `market` and `outcome` on a complete cycle. `market_version`
+stays empty until Phase 10; matching, pricing, backtest and read routes are not built yet.
 
 ## Development
 
@@ -66,8 +66,9 @@ does any matched pair hold a positive edge for more than ten minutes?" with a
 pre-registered rule. Build it first; the streaming pipeline is only worth building if
 it says PROCEED.
 
-Phases 1 through 8 are done: contracts, migrations, the bronze writer, both venue
-adapters and the REST pollers exist. Phase 9 (identity resolution) is next.
+Phases 1 through 9 are done: contracts, migrations, the bronze writer, both venue
+adapters, the REST pollers and identity resolution exist. Phase 10 (silver
+normalization, validation and dead-letter) is next.
 
 ## Open decisions before execution
 

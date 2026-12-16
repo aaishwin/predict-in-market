@@ -6,7 +6,9 @@ the Phase 8 acceptance clauses from the master plan and the Phase 8 plan:
 
 1. a volatile `last_price` rerun writes more `raw_segment` rows, never fewer;
 2. identical bytes at a frozen clock give exactly one `raw_segment` row;
-3. the canonical tables stay empty after both pollers run;
+3. a cycle with no sink leaves the canonical tables empty, an incomplete walk run calls the
+   sink zero times, and a complete cycle with the store sink writes one row per market across
+   two runs;
 4. completeness is recorded per run against the latest baseline;
 5. a damaged cursor records `duplicate_page_ids` and writes no repeated page;
 6. a crash between the bronze write and the checkpoint commit resumes at the cursor;
@@ -42,6 +44,7 @@ from psycopg.rows import dict_row
 from pme.bronze.layout import part_id
 from pme.bronze.object_store import ObjectStoreError, PsycopgSegmentInserter, rehash_object
 from pme.bronze.writer import BronzeWriter
+from pme.contracts.identity import IdentityBatch
 from pme.ingest.checkpoint import PostgresJournal, WalkJournal, prepare
 from pme.ingest.kalshi_rest import CHANNELS as KALSHI_CHANNELS
 from pme.ingest.kalshi_rest import DISCOVERY_CHANNELS as KALSHI_DISCOVERY_CHANNELS
@@ -55,6 +58,7 @@ from pme.platform.clock import FakeClock
 from pme.platform.pagination import CursorStalled, page_fingerprint
 from pme.platform.retry import RetryPolicy
 from pme.platform.settings import Settings
+from pme.store.market import write_identity
 from pme.venues.kalshi.client import KalshiClient
 from pme.venues.kalshi.limits import EVENTS as KALSHI_EVENTS_ENDPOINT
 from pme.venues.kalshi.limits import MARKETS as KALSHI_MARKETS_ENDPOINT
@@ -351,6 +355,10 @@ def count_rows(conn: psycopg.Connection[Any], table: str) -> int:
     return int(row[0])
 
 
+def clear_canonical(conn: psycopg.Connection[Any]) -> None:
+    conn.execute("TRUNCATE venue_series, venue_event, outcome, market, market_version CASCADE")
+
+
 def stored_payloads(store: FakeStore) -> list[bytes]:
     found: list[bytes] = []
     for blob in store.objects.values():
@@ -375,6 +383,7 @@ def run_kalshi(
     capacity_tokens_per_s: float = 1000.0,
     with_books: bool = False,
     should_stop: Callable[[], bool] | None = None,
+    on_canonical: Callable[[IdentityBatch], None] | None = None,
 ) -> Cycle:
     requests: list[httpx.Request] = []
     timestamps: list[float] = []
@@ -404,6 +413,7 @@ def run_kalshi(
                 capacity_tokens_per_s=capacity_tokens_per_s,
                 with_books=with_books,
                 should_stop=should_stop,
+                on_canonical=on_canonical,
             )
         finally:
             await mock.aclose()
@@ -420,6 +430,7 @@ def run_polymarket(
     budget: Any = None,
     with_books: bool = False,
     should_stop: Callable[[], bool] | None = None,
+    on_canonical: Callable[[IdentityBatch], None] | None = None,
 ) -> Cycle:
     requests: list[httpx.Request] = []
     timestamps: list[float] = []
@@ -449,6 +460,7 @@ def run_polymarket(
                 clock=clock,
                 with_books=with_books,
                 should_stop=should_stop,
+                on_canonical=on_canonical,
             )
         finally:
             await gamma_mock.aclose()
@@ -523,6 +535,81 @@ def polymarket_markets_page(
 
 def polymarket_events_page() -> bytes:
     return json.dumps({"events": [GAMMA_EVENT]}).encode("utf-8")
+
+
+# Resolvable pages for the identity pass: unlike `kalshi_markets_page` and
+# `polymarket_events_page`, every market carries a binary type, a lifecycle and token ids, and
+# the event lists the markets it owns, so the resolver turns them into canonical rows.
+IDENTITY_EVENT_TICKER = "KX-EVT-1"
+IDENTITY_SERIES_TICKER = "KX-SERIES-1"
+IDENTITY_POLYMARKET_EVENT_ID = "1"
+
+
+def kalshi_identity_markets_page(
+    tickers: Sequence[str], *, event_ticker: str = IDENTITY_EVENT_TICKER
+) -> bytes:
+    markets = [
+        {
+            "ticker": ticker,
+            "event_ticker": event_ticker,
+            "market_type": "binary",
+            "status": "active",
+        }
+        for ticker in tickers
+    ]
+    return json.dumps({"markets": markets, "cursor": ""}).encode("utf-8")
+
+
+def kalshi_identity_events_page(event_ticker: str = IDENTITY_EVENT_TICKER) -> bytes:
+    return json.dumps({"events": [{"event_ticker": event_ticker}], "cursor": ""}).encode("utf-8")
+
+
+def kalshi_identity_series_page(series_ticker: str = IDENTITY_SERIES_TICKER) -> bytes:
+    return json.dumps({"series": [{"ticker": series_ticker, "title": "S"}], "cursor": ""}).encode(
+        "utf-8"
+    )
+
+
+def polymarket_identity_events_page(
+    market_ids: Sequence[str], *, event_id: str = IDENTITY_POLYMARKET_EVENT_ID
+) -> bytes:
+    events = [
+        {
+            "id": event_id,
+            "title": "E",
+            "markets": [{"id": market_id} for market_id in market_ids],
+        }
+    ]
+    return json.dumps({"events": events}).encode("utf-8")
+
+
+def kalshi_degraded_events_handler(markets: Callable[[str | None], bytes], status: int) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/trade-api/v2/markets":
+            return json_response(markets(request.url.params.get("cursor")))
+        if path == "/trade-api/v2/events":
+            return httpx.Response(status, json={"code": "internal", "message": "boom"})
+        if path == "/trade-api/v2/series":
+            return json_response(SERIES_FIXTURE)
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    return handler
+
+
+def polymarket_degraded_events_handler(
+    markets: Callable[[str | None], bytes], status: int
+) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "gamma-api.polymarket.com":
+            if request.url.path == "/markets/keyset":
+                return json_response(markets(request.url.params.get("after_cursor")))
+            if request.url.path == "/events/keyset":
+                return httpx.Response(status, json={"error": "boom"})
+            raise AssertionError(f"unexpected gamma request: {request.url}")
+        raise AssertionError(f"unexpected host: {request.url}")
+
+    return handler
 
 
 def clob_books_page(batch: int) -> bytes:
@@ -701,9 +788,10 @@ def test_identical_bytes_at_a_frozen_clock_write_exactly_one_raw_segment_row_pol
 
 @pytest.mark.integration
 @pytest.mark.postgres
-def test_phase_8_writes_bronze_and_leaves_every_canonical_table_empty(bench: Bench) -> None:
+def test_a_cycle_with_no_sink_leaves_every_canonical_table_empty(bench: Bench) -> None:
     clock = FakeClock(now=TS_RECV_S)
     prepare(bench.conn, clock)
+    clear_canonical(bench.conn)
 
     kalshi_writers, _ = bench.writers("kalshi", KALSHI_CHANNELS, clock)
     kalshi_pages = kalshi_markets_page([f"KX-{index:03d}" for index in range(4)])
@@ -741,6 +829,143 @@ def test_phase_8_writes_bronze_and_leaves_every_canonical_table_empty(bench: Ben
 
     for table in CANONICAL_TABLES:
         assert count_rows(bench.conn, table) == 0, f"{table} was written in Phase 8"
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_an_incomplete_walk_run_with_a_recording_sink_writes_no_canonical_row(
+    bench: Bench,
+) -> None:
+    clock = FakeClock(now=TS_RECV_S)
+    prepare(bench.conn, clock)
+    clear_canonical(bench.conn)
+    batches: list[IdentityBatch] = []
+
+    kalshi_writers, _ = bench.writers("kalshi", KALSHI_DISCOVERY_CHANNELS, clock)
+    kalshi = run_kalshi(
+        kalshi_degraded_events_handler(
+            lambda cursor: kalshi_identity_markets_page(["KX-1", "KX-2"]), status=500
+        ),
+        clock=clock,
+        writers=kalshi_writers,
+        journal=PostgresJournal(bench.conn),
+        on_canonical=batches.append,
+    )
+
+    polymarket_writers, _ = bench.writers("polymarket", POLYMARKET_DISCOVERY_CHANNELS, clock)
+    polymarket = run_polymarket(
+        polymarket_degraded_events_handler(lambda cursor: polymarket_markets_page(2), status=500),
+        clock=clock,
+        writers=polymarket_writers,
+        journal=PostgresJournal(bench.conn),
+        on_canonical=batches.append,
+    )
+
+    assert batches == [], "an incomplete walk must not hand a batch to the sink"
+    assert kalshi.results[0].complete is True
+    assert kalshi.results[1].complete is False
+    assert kalshi.results[1].degraded_reason == "http_500"
+    assert polymarket.results[0].complete is True
+    assert polymarket.results[1].complete is False
+    assert polymarket.results[1].degraded_reason == "http_500"
+    for table in CANONICAL_TABLES:
+        assert count_rows(bench.conn, table) == 0, f"{table} was written by an incomplete walk"
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_cycle_with_the_store_sink_populates_one_row_per_market_across_two_runs(
+    bench: Bench,
+) -> None:
+    clock = FakeClock(now=TS_RECV_S)
+    prepare(bench.conn, clock)
+    clear_canonical(bench.conn)
+    conflicts: list[tuple[Any, ...]] = []
+
+    def sink(batch: IdentityBatch) -> None:
+        conflicts.append(write_identity(bench.conn, batch))
+
+    kalshi_tickers = ["KX-ID-001", "KX-ID-002", "KX-ID-003"]
+    polymarket_market_ids = [str(100_000 + index) for index in range(2)]
+    try:
+        kalshi_pages = kalshi_identity_markets_page(kalshi_tickers)
+        kalshi_journal = PostgresJournal(bench.conn)
+        kalshi_writers, _ = bench.writers("kalshi", KALSHI_DISCOVERY_CHANNELS, clock)
+        for _ in range(2):
+            kalshi = run_kalshi(
+                kalshi_handler(
+                    markets=lambda cursor: kalshi_pages,
+                    events=kalshi_identity_events_page(),
+                    series=kalshi_identity_series_page(),
+                ),
+                clock=clock,
+                writers=kalshi_writers,
+                journal=kalshi_journal,
+                on_canonical=sink,
+            )
+            assert all(result.complete for result in kalshi.results)
+            clock.advance(INTERVAL_S)
+
+        polymarket_pages = polymarket_markets_page(2)
+        polymarket_journal = PostgresJournal(bench.conn)
+        polymarket_writers, _ = bench.writers("polymarket", POLYMARKET_DISCOVERY_CHANNELS, clock)
+        for _ in range(2):
+            polymarket = run_polymarket(
+                polymarket_handler(
+                    markets=lambda cursor: polymarket_pages,
+                    events=polymarket_identity_events_page(polymarket_market_ids),
+                ),
+                clock=clock,
+                writers=polymarket_writers,
+                journal=polymarket_journal,
+                on_canonical=sink,
+            )
+            assert all(result.complete for result in polymarket.results)
+            clock.advance(INTERVAL_S)
+
+        assert len(conflicts) == 4, "each venue ran the identity pass on each of its two runs"
+        assert [conflict for batch in conflicts for conflict in batch] == []
+
+        markets = query(
+            bench.conn,
+            "SELECT market_id, venue, venue_event_id, group_role, group_cardinality, "
+            "group_semantics FROM market ORDER BY market_id",
+        )
+        assert [(row["market_id"], row["venue"]) for row in markets] == [
+            ("kalshi:KX-ID-001", "kalshi"),
+            ("kalshi:KX-ID-002", "kalshi"),
+            ("kalshi:KX-ID-003", "kalshi"),
+            ("polymarket:100000", "polymarket"),
+            ("polymarket:100001", "polymarket"),
+        ]
+        assert count_rows(bench.conn, "market") == 5
+        assert count_rows(bench.conn, "outcome") == 10
+        assert count_rows(bench.conn, "market_version") == 0
+        assert query(
+            bench.conn, "SELECT venue, venue_id FROM venue_event ORDER BY venue, venue_id"
+        ) == [
+            {"venue": "kalshi", "venue_id": IDENTITY_EVENT_TICKER},
+            {"venue": "polymarket", "venue_id": IDENTITY_POLYMARKET_EVENT_ID},
+        ]
+        assert query(bench.conn, "SELECT venue, venue_id FROM venue_series ORDER BY venue") == [
+            {"venue": "kalshi", "venue_id": IDENTITY_SERIES_TICKER}
+        ]
+
+        by_id = {row["market_id"]: row for row in markets}
+        for ticker in kalshi_tickers:
+            row = by_id[f"kalshi:{ticker}"]
+            assert row["venue_event_id"] == IDENTITY_EVENT_TICKER
+            assert row["group_role"] == "MEMBER"
+            assert row["group_cardinality"] == 3
+            assert row["group_semantics"] == "independent"
+        for market_id in polymarket_market_ids:
+            row = by_id[f"polymarket:{market_id}"]
+            assert row["venue_event_id"] == IDENTITY_POLYMARKET_EVENT_ID
+            assert row["group_role"] == "MEMBER"
+            assert row["group_cardinality"] == 2
+            assert row["group_semantics"] == "independent"
+    finally:
+        clear_canonical(bench.conn)
 
 
 # --------------------------------------------------------------------------- 4: completeness

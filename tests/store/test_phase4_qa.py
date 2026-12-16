@@ -56,8 +56,9 @@ INSERT_BOOK_HEAD = (
     "VALUES ('kalshi', 'qa_market', %s, 1, 'KEYFRAME')"
 )
 INSERT_MARKET = (
-    "INSERT INTO market (market_id, venue, venue_market_id, market_type, group_role, status) "
-    "VALUES ('qa_market', 'kalshi', 'QA1', 'binary', 'MEMBER', 'ACTIVE') "
+    "INSERT INTO market (market_id, venue, venue_market_id, market_type, group_role, status, "
+    "group_cardinality) "
+    "VALUES ('qa_market', 'kalshi', 'QA1', 'binary', 'MEMBER', 'ACTIVE', 2) "
     "ON CONFLICT (market_id) DO NOTHING"
 )
 INSERT_VERSION = (
