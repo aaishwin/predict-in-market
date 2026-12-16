@@ -74,10 +74,40 @@ def kalshi_status(raw: str) -> MarketStatus | Refusal:
     return _STATUS_MAP[status]
 
 
-def read_strike(payload: Mapping[str, Any]) -> tuple[Comparator, int | None] | Refusal:
+def read_strike_value(
+    payload: Mapping[str, Any], *, field: str, strike_type: object
+) -> int | Refusal:
+    value = payload.get(field)
+    if value is None:
+        return refuse(f"strike_type {shown(strike_type)} needs {field} and it is absent")
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+        return refuse(f"{field} {shown(value)} is not a venue number")
+    try:
+        return parse_venue_float(value)
+    except ValueError as exc:
+        return refuse(f"{field} {shown(value)} is not a usable strike: {exc}")
+
+
+def read_strike(
+    payload: Mapping[str, Any],
+) -> tuple[Comparator, int | None, int | None] | Refusal:
     strike_type = payload.get("strike_type")
-    if isinstance(strike_type, str) and strike_type in _IDENTITY_STRIKE_TYPES:
-        return Comparator.EQ, None
+    identity = strike_type is None or (
+        isinstance(strike_type, str) and strike_type in _IDENTITY_STRIKE_TYPES
+    )
+    if identity:
+        return Comparator.EQ, None, None
+    if strike_type == "between":
+        floor_micros = read_strike_value(payload, field="floor_strike", strike_type=strike_type)
+        if isinstance(floor_micros, Refusal):
+            return floor_micros
+        cap_micros = read_strike_value(payload, field="cap_strike", strike_type=strike_type)
+        if isinstance(cap_micros, Refusal):
+            return cap_micros
+        # "Exactly 0" arrives as between with floor == cap; that is a point claim, not a band.
+        if floor_micros == cap_micros:
+            return Comparator.EQ, floor_micros, None
+        return Comparator.BETWEEN, floor_micros, cap_micros
     strike = _STRIKE_FIELDS.get(strike_type) if isinstance(strike_type, str) else None
     if strike is None:
         return refuse(
@@ -85,16 +115,10 @@ def read_strike(payload: Mapping[str, Any]) -> tuple[Comparator, int | None] | R
             reason=ReasonCode.SCALAR_OR_COMBO,
         )
     comparator, field = strike
-    value = payload.get(field)
-    if value is None:
-        return refuse(f"strike_type {shown(strike_type)} needs {field} and it is absent")
-    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
-        return refuse(f"{field} {shown(value)} is not a venue number")
-    try:
-        threshold = parse_venue_float(value)
-    except ValueError as exc:
-        return refuse(f"{field} {shown(value)} is not a usable strike: {exc}")
-    return comparator, threshold
+    threshold_micros = read_strike_value(payload, field=field, strike_type=strike_type)
+    if isinstance(threshold_micros, Refusal):
+        return threshold_micros
+    return comparator, threshold_micros, None
 
 
 def read_tick(payload: Mapping[str, Any]) -> tuple[tuple[TickRange, ...], int] | Refusal:
@@ -132,7 +156,7 @@ def parse_market(payload: Mapping[str, Any], *, ts_recv_ms: int) -> MarketVersio
             f"market_type {shown(market_type)} is not binary",
             reason=ReasonCode.SCALAR_OR_COMBO,
         )
-    comparator, threshold_micros = checked(read_strike(fields))
+    comparator, threshold_micros, cap_threshold_micros = checked(read_strike(fields))
     tick_ranges, tick_micros = checked(read_tick(fields))
     deadline_ms = checked(epoch_ms(fields.get("close_time")))
     venue_status_raw = checked(required_text(fields, "status"))
@@ -147,6 +171,7 @@ def parse_market(payload: Mapping[str, Any], *, ts_recv_ms: int) -> MarketVersio
             ),
             comparator=comparator,
             threshold_micros=threshold_micros,
+            cap_threshold_micros=cap_threshold_micros,
             deadline_ms=deadline_ms,
             time_basis="instant",
             tick_micros=tick_micros,
@@ -158,7 +183,7 @@ def parse_market(payload: Mapping[str, Any], *, ts_recv_ms: int) -> MarketVersio
             outcomes=(Outcome(index=0, label="YES"), Outcome(index=1, label="NO")),
         )
     except ValidationError as exc:
+        rejected = ", ".join(".".join(map(str, error["loc"])) for error in exc.errors())
         return refuse(
-            f"{venue_market_id} did not form a valid MarketVersion: "
-            f"{exc.error_count()} field(s) rejected"
+            f"{venue_market_id} did not form a valid MarketVersion: field(s) rejected: {rejected}"
         )

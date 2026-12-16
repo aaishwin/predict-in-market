@@ -21,5 +21,5 @@ The package does no I/O. A frame that does not decode, or a market whose lifecyc
 
 - Fed by ingest: each poller's `run_cycle` tees its discovery frames through `RecordingWriter` and calls `resolve` once after a complete, non-resumed markets and events walk, then hands the batch to `store.market.write_identity`.
 - Imports `pme.contracts` and `pme.venues.*` only. The layer order in `.importlinter` puts identity above venues and store, so the resolver names `Frame` structurally rather than importing `pme.bronze.segment` from its sibling layer.
-- `store.market.write_identity` upserts `venue_series`, `venue_event`, `market` and `outcome` in one transaction and skips a market whose token id another market owns. `market_version` is untouched until Phase 10.
+- `store.market.write_identity` upserts `venue_series`, `venue_event`, `market` and `outcome` in one transaction and skips a market whose token id another market owns. `market_version` is written by `pme.normalize.runner`, not by identity.
 - Identity tests belong in `tests/identity/`; the record types are covered by `tests/contracts/test_identity.py`.

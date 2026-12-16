@@ -230,9 +230,9 @@ def parse_market(payload: Mapping[str, Any], *, ts_recv_ms: int) -> MarketVersio
             ),
         )
     except ValidationError as exc:
+        rejected = ", ".join(".".join(map(str, error["loc"])) for error in exc.errors())
         return refuse(
-            f"{venue_market_id} did not form a valid MarketVersion: "
-            f"{exc.error_count()} field(s) rejected"
+            f"{venue_market_id} did not form a valid MarketVersion: field(s) rejected: {rejected}"
         )
 
 

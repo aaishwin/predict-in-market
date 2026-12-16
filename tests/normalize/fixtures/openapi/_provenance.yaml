@@ -1,0 +1,37 @@
+---
+# Provenance for the Phase 10 contract-probe OpenAPI manifests here.
+#
+# Why this file exists: the contract probe pins the market field set each
+# venue documents, so a drift report is only as good as the manifest it
+# diffs against. Every entry names the exact OpenAPI document URL, the
+# schema component and the manifest's sha256; `_capture.py` re-derives
+# each list from the live document. Values stay on one line because the
+# repo parses provenance by line (no YAML library). `kind: openapi-derived`
+# means the manifest lists the top-level property names of the named
+# schema component; nested properties are out of scope.
+
+schema_version: 1
+fixture_dir: tests/normalize/fixtures/openapi
+captured_by: tests/normalize/fixtures/openapi/_capture.py
+captured_at: "2026-12-16T01:15:25Z"
+captured_hosts:
+  - docs.kalshi.com
+  - gamma-api.polymarket.com
+
+files:
+
+  - file: kalshi_market.json
+    kind: openapi-derived
+    source: https://docs.kalshi.com/openapi.yaml
+    schema: components.schemas.Market
+    captured_at: "2026-12-16T01:15:25Z"
+    sha256: 5bc738454667c97dacf6442782eb48e204d7adf7815b112b7d934b62021b14d9
+    note: OpenAPI Market top-level property names only, from the pinned schema
+
+  - file: polymarket_market.json
+    kind: openapi-derived
+    source: https://gamma-api.polymarket.com/openapi.json
+    schema: components.schemas.Market
+    captured_at: "2026-12-16T01:15:25Z"
+    sha256: 17195f528b4b63d2dea2a5e3dc90ef3773b02feea1649a286c52c95dd0737563
+    note: OpenAPI Market top-level property names only, from the pinned schema

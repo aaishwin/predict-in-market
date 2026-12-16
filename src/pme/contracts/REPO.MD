@@ -8,6 +8,8 @@ Typed vocabulary shared by every other package: frozen pydantic models, enums, s
 - `quantity.py`: `StrictInt`, `Micros`, `PriceMicros`, `FrozenModel`, `Quantified`, `Refusal`, `assert_same_basis`.
 - `scalars.py`: `Decimal` parsing (`parse_fixed`, `parse_price_micros`, `parse_count_micros`, `parse_venue_float`, `is_on_tick`), `read_decimal`, `shown`, bound constants.
 - `parsing.py`: pure helpers shared by venue parse modules (`shown`, `object_payload`, `required_text`, `optional_text`, `price_micros`, `refuse`, `checked`, `ParseRefused`); each returns `Refusal` on bad input.
+- `clauses.py`: `CLAUSE_HASH_VERSION`, `clause_normalizer`, `clause_hash`; the versioned join key for claim amendments.
+- `normalize.py`: `DeadLetterReason`; the closed dead-letter reason enum the store schema renders into a CHECK.
 
 ## Domain models
 

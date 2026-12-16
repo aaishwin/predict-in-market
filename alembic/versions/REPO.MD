@@ -9,6 +9,7 @@ Alembic revision files for the Postgres schema. One linear chain.
 - `0003_age_basis_and_sha256_checks.py`: `book_head.age_basis` default and sha256 checks.
 - `0004_pipeline_check_and_ingest_checkpoint.py`: `pipeline_check.observed_at_ms` key and `mode`, plus the `ingest_checkpoint` table.
 - `0005_identity_columns.py`: Phase 9 identity columns on `venue_event` and `market`, with the `group_semantics` and `group_role_cardinality` checks.
+- `0006_silver_normalization.py`: `market_version.clause_hash` and `cap_threshold_micros` columns with their checks, the comparator check recreated to include `BETWEEN`, and the `dead_letter` table.
 
 ## How the pieces connect
 

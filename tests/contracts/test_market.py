@@ -366,6 +366,183 @@ def test_a_band_of_zero_width_is_refused() -> None:
         TickRange(start_micros=500_000, end_micros=500_000, step_micros=10_000)
 
 
+FLOOR_MICROS = 30_000_000_000
+CAP_MICROS = 35_000_000_000
+
+
+def bucket(
+    floor_micros: int | None = FLOOR_MICROS,
+    cap_micros: int | None = CAP_MICROS,
+    **overrides: Any,
+) -> MarketVersion:
+    fields: dict[str, Any] = base_version().model_dump()
+    fields.update(
+        comparator=Comparator.BETWEEN,
+        threshold_micros=floor_micros,
+        cap_threshold_micros=cap_micros,
+    )
+    fields.update(overrides)
+    return MarketVersion(**fields)
+
+
+def test_a_bucket_carries_both_bounds_into_the_claim_fields() -> None:
+    version = bucket()
+    claim = claim_of(version)
+
+    assert version.comparator is Comparator.BETWEEN
+    assert version.threshold_micros == FLOOR_MICROS
+    assert version.cap_threshold_micros == CAP_MICROS
+    assert claim.comparator is Comparator.BETWEEN
+    assert claim.threshold_micros == FLOOR_MICROS
+    assert claim.cap_threshold_micros == CAP_MICROS
+
+
+def test_a_point_claim_has_no_cap_in_its_claim_fields() -> None:
+    assert claim_of(base_version()).cap_threshold_micros is None
+
+
+@pytest.mark.parametrize(
+    ("floor_micros", "cap_micros"),
+    [(FLOOR_MICROS, None), (None, CAP_MICROS), (None, None)],
+    ids=["no-cap", "no-floor", "neither"],
+)
+def test_between_requires_both_bounds(floor_micros: int | None, cap_micros: int | None) -> None:
+    with pytest.raises(
+        ValidationError, match="BETWEEN needs both threshold_micros and cap_threshold_micros"
+    ):
+        bucket(floor_micros, cap_micros)
+
+
+@pytest.mark.parametrize(
+    ("floor_micros", "cap_micros"),
+    [(CAP_MICROS, FLOOR_MICROS), (FLOOR_MICROS, FLOOR_MICROS), (0, 0)],
+    ids=["floor-above-cap", "floor-equals-cap", "both-zero"],
+)
+def test_between_requires_the_floor_strictly_below_the_cap(
+    floor_micros: int, cap_micros: int
+) -> None:
+    with pytest.raises(ValidationError, match="below cap_threshold_micros"):
+        bucket(floor_micros, cap_micros)
+
+
+@pytest.mark.parametrize(
+    "comparator",
+    [Comparator.EQ, Comparator.GE, Comparator.GT, Comparator.LE, Comparator.LT],
+    ids=[member.value for member in Comparator if member is not Comparator.BETWEEN],
+)
+def test_a_cap_is_refused_on_every_non_between_comparator(comparator: Comparator) -> None:
+    fields: dict[str, Any] = base_version().model_dump()
+    fields.update(comparator=comparator, cap_threshold_micros=CAP_MICROS)
+
+    with pytest.raises(ValidationError, match="only valid for comparator BETWEEN"):
+        MarketVersion(**fields)
+
+
+def test_the_pinned_point_claim_hash_survives_an_explicit_none_cap() -> None:
+    fields: dict[str, Any] = {
+        "subject": SUBJECT,
+        "comparator": Comparator.GE,
+        "threshold_micros": 4_500_000,
+        "cap_threshold_micros": None,
+        "deadline_ms": 1_800_000_000_000,
+        "time_basis": "instant",
+        "tick_micros": 10_000,
+        "outcomes": ("YES", "NO"),
+        "rules_normalized": "Resolves YES if the printed value is at least 4.5.",
+    }
+
+    assert claim_hash(ClaimFields(**fields)) == PINNED_BASE_CLAIM_HASH
+
+
+def test_the_cap_is_part_of_a_bucket_claim_hash() -> None:
+    base = claim_hash(claim_of(bucket()))
+
+    assert claim_hash(claim_of(bucket(cap_micros=CAP_MICROS + 1_000_000))) != base
+    assert claim_of(bucket(cap_micros=CAP_MICROS + 1_000_000)).cap_threshold_micros == (
+        CAP_MICROS + 1_000_000
+    )
+
+
+def test_the_floor_is_part_of_a_bucket_claim_hash() -> None:
+    base = claim_hash(claim_of(bucket()))
+
+    assert claim_hash(claim_of(bucket(floor_micros=FLOOR_MICROS + 1_000_000))) != base
+
+
+def test_a_bucket_and_a_point_claim_with_the_same_floor_hash_differently() -> None:
+    point = base_version().model_copy(update={"threshold_micros": FLOOR_MICROS})
+
+    assert claim_hash(claim_of(bucket())) != claim_hash(claim_of(point))
+
+
+def test_the_same_bucket_hashes_the_same_twice_through_its_dump() -> None:
+    rebuilt = MarketVersion(**bucket().model_dump())
+
+    assert claim_hash(claim_of(rebuilt)) == claim_hash(claim_of(bucket()))
+
+
 def test_a_zero_step_is_refused() -> None:
     with pytest.raises(ValidationError, match="step_micros"):
         TickRange(start_micros=0, end_micros=500_000, step_micros=0)
+
+
+INT64_MIN = -(2**63)
+INT64_MAX = 2**63 - 1
+
+
+def test_a_bucket_at_the_signed_64_bit_extremes_passes_contract_validation() -> None:
+    version = bucket(floor_micros=INT64_MIN, cap_micros=INT64_MAX)
+
+    assert (version.threshold_micros, version.cap_threshold_micros) == (INT64_MIN, INT64_MAX)
+
+
+@pytest.mark.parametrize(
+    ("floor_micros", "cap_micros", "rejected_fields"),
+    [
+        (10**20, 10**20 + 1_000_000, ["cap_threshold_micros", "threshold_micros"]),
+        (INT64_MAX, 2**63, ["cap_threshold_micros"]),
+        (INT64_MIN - 1, 0, ["threshold_micros"]),
+    ],
+    ids=["both-bounds-above-the-range", "cap-past-max", "floor-below-min"],
+)
+def test_a_bucket_bound_outside_the_signed_64_bit_range_is_refused(
+    floor_micros: int, cap_micros: int, rejected_fields: list[str]
+) -> None:
+    with pytest.raises(ValidationError) as rejected:
+        bucket(floor_micros, cap_micros)
+
+    assert sorted(error["loc"][0] for error in rejected.value.errors()) == rejected_fields
+
+
+def test_a_point_threshold_past_the_signed_64_bit_maximum_is_refused() -> None:
+    fields: dict[str, Any] = base_version().model_dump()
+    fields.update(threshold_micros=2**63)
+
+    with pytest.raises(ValidationError) as rejected:
+        MarketVersion(**fields)
+
+    assert [error["loc"] for error in rejected.value.errors()] == [("threshold_micros",)]
+
+
+def version_with_tick(tick_micros: int) -> MarketVersion:
+    fields: dict[str, Any] = base_version().model_dump()
+    fields.update(tick_micros=tick_micros)
+    return MarketVersion(**fields)
+
+
+def test_a_tick_at_the_signed_64_bit_maximum_passes_contract_validation() -> None:
+    version = version_with_tick(INT64_MAX)
+
+    assert version.tick_micros == INT64_MAX
+
+
+@pytest.mark.parametrize(
+    "tick_micros",
+    [2**63, 0],
+    ids=["past-max", "zero"],
+)
+def test_a_tick_outside_the_bigint_column_range_is_refused(tick_micros: int) -> None:
+    with pytest.raises(ValidationError) as rejected:
+        version_with_tick(tick_micros)
+
+    assert [error["loc"] for error in rejected.value.errors()] == [("tick_micros",)]

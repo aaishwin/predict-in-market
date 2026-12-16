@@ -97,7 +97,7 @@ def test_book_status_has_exactly_the_five_states() -> None:
     ("closed_set", "expected"),
     [
         (RungStatus, {"COMPUTED", "NOT_COMPUTED"}),
-        (Comparator, {"EQ", "GE", "GT", "LE", "LT"}),
+        (Comparator, {"EQ", "GE", "GT", "LE", "LT", "BETWEEN"}),
         (GroupRole, {"MEMBER", "WHOLE"}),
         (GroupSemantics, {"one_yes", "independent"}),
         (Realization, {"SETTLEMENT", "CONVERSION"}),

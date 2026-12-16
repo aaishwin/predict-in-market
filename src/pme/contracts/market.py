@@ -13,6 +13,8 @@ from .quantity import FrozenModel, PriceMicros, Refusal, StrictInt, refuse
 CLAIM_HASH_VERSION = "v2"
 TimeBasis = Literal["instant", "close_of_period"]
 _FULL_PRICE_MICROS = 1_000_000
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
 
 
 class Outcome(FrozenModel):
@@ -42,10 +44,11 @@ class MarketVersion(FrozenModel):
     market_type: str = Field(min_length=1)
     group_role: GroupRole
     comparator: Comparator
-    threshold_micros: int | None = None
+    threshold_micros: int | None = Field(default=None, ge=_INT64_MIN, le=_INT64_MAX)
+    cap_threshold_micros: int | None = Field(default=None, ge=_INT64_MIN, le=_INT64_MAX)
     deadline_ms: int | None = None
     time_basis: TimeBasis
-    tick_micros: int = Field(gt=0)
+    tick_micros: int = Field(gt=0, le=_INT64_MAX)
     tick_ranges: tuple[TickRange, ...] = ()
     venue_status_raw: str | None = None
     settlement_authority: str | None = None
@@ -80,6 +83,26 @@ class MarketVersion(FrozenModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def strike_bounds_match_the_comparator(self) -> Self:
+        if self.comparator is Comparator.BETWEEN:
+            if self.threshold_micros is None or self.cap_threshold_micros is None:
+                raise ValueError(
+                    "comparator BETWEEN needs both threshold_micros and cap_threshold_micros"
+                )
+            if self.threshold_micros >= self.cap_threshold_micros:
+                raise ValueError(
+                    f"comparator BETWEEN needs threshold_micros {self.threshold_micros} "
+                    f"below cap_threshold_micros {self.cap_threshold_micros}"
+                )
+            return self
+        if self.cap_threshold_micros is not None:
+            raise ValueError(
+                f"cap_threshold_micros {self.cap_threshold_micros} is only valid for "
+                f"comparator BETWEEN, not {self.comparator.value}"
+            )
+        return self
+
     def tick_at(self, price_micros: int) -> int | Refusal:
         if not (ranges := self.tick_ranges):
             return self.tick_micros
@@ -99,6 +122,7 @@ class ClaimFields(FrozenModel):
     subject: str = Field(min_length=1)
     comparator: Comparator
     threshold_micros: int | None = None
+    cap_threshold_micros: int | None = None
     deadline_ms: int | None = None
     time_basis: TimeBasis
     tick_micros: int = Field(gt=0)
@@ -112,7 +136,14 @@ class ClaimFields(FrozenModel):
 
     @classmethod
     def from_market_version(cls, version: MarketVersion, *, subject: str) -> Self:
-        shared = {"comparator", "threshold_micros", "deadline_ms", "time_basis", "tick_micros"}
+        shared = {
+            "comparator",
+            "threshold_micros",
+            "cap_threshold_micros",
+            "deadline_ms",
+            "time_basis",
+            "tick_micros",
+        }
         ordered = sorted(version.outcomes, key=lambda outcome: outcome.index)
         rules = (version.rules_primary, version.rules_secondary or "")
         return cls(
@@ -131,6 +162,10 @@ def normalize(value: Any) -> Any:
 
 def claim_hash(fields: ClaimFields) -> str:
     canonical = normalize(fields.model_dump(mode="json"))
+    # Shipped v2 hashes predate BETWEEN: a None cap must encode byte-identically to before.
+    # P17 re-versions every claim onto clause_normalizer.
+    if canonical.get("cap_threshold_micros") is None:
+        canonical.pop("cap_threshold_micros", None)
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return f"{CLAIM_HASH_VERSION}:{hashlib.sha256(encoded.encode('utf-8')).hexdigest()}"
 

@@ -37,6 +37,11 @@ _SELECT_WINDOW: Final[LiteralString] = (
     f"ORDER BY dt, venue, channel, sha256"
 )
 
+_SELECT_CHANNEL: Final[LiteralString] = (
+    f"SELECT {COLUMNS} FROM raw_segment WHERE venue = %(venue)s AND channel = %(channel)s "
+    f"ORDER BY first_ts_ms NULLS FIRST, dt, sha256"
+)
+
 _REMEDY: Final = "python -m pme.store.partitions"
 
 
@@ -113,3 +118,9 @@ def segments_in_window(
     conn: psycopg.Connection[Any], *, start: date, end: date
 ) -> list[dict[str, object]]:
     return query(conn, _SELECT_WINDOW, {"start": start, "end": end})
+
+
+def segments_for_channel(
+    conn: psycopg.Connection[Any], *, venue: str, channel: str
+) -> list[dict[str, Any]]:
+    return query(conn, _SELECT_CHANNEL, {"venue": venue, "channel": channel})

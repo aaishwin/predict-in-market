@@ -32,6 +32,7 @@ from pme.venues.kalshi.parse import (
     parse_resolution,
     parse_trade,
 )
+from pme.venues.kalshi.parse_market import read_strike
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _OPENED: set[str] = set()
@@ -820,3 +821,212 @@ def test_an_empty_result_is_an_absence_before_the_settlement_value_is_read() -> 
     payload = settled_with(result="", settlement_value_dollars="bad")
 
     assert parse_resolution(payload, ts_recv_ms=1) is None
+
+
+# --------------------------------------------------------------- strike reads (3-tuple)
+
+
+def strike_payload(**fields: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {"ticker": "KXQA-1"}
+    payload.update(fields)
+    return payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({}, id="strike_type-absent"),
+        pytest.param({"strike_type": None}, id="strike_type-none"),
+        pytest.param({"strike_type": "custom"}, id="custom"),
+        pytest.param({"strike_type": "structured"}, id="structured"),
+        pytest.param({"strike_type": ""}, id="empty-string"),
+    ],
+)
+def test_a_strike_type_that_names_no_bound_reads_as_an_unbounded_point(
+    payload: dict[str, Any],
+) -> None:
+    assert read_strike(payload) == (Comparator.EQ, None, None)
+
+
+@pytest.mark.parametrize(
+    ("floor", "cap", "expected"),
+    [
+        pytest.param(30000, 34999.99, (30_000_000_000, 34_999_990_000), id="ints"),
+        pytest.param("30000", "34999.99", (30_000_000_000, 34_999_990_000), id="strings"),
+        pytest.param("0.0001", "0.0002", (100, 200), id="sub-cent"),
+        pytest.param(Decimal("-1"), Decimal("0"), (-1_000_000, 0), id="negative-floor"),
+    ],
+)
+def test_between_reads_both_bounds_into_micros(
+    floor: Any, cap: Any, expected: tuple[int, int]
+) -> None:
+    strike = read_strike(strike_payload(strike_type="between", floor_strike=floor, cap_strike=cap))
+
+    assert strike == (Comparator.BETWEEN, *expected)
+
+
+@pytest.mark.parametrize(
+    ("bound", "expected_micros"),
+    [(0, 0), (0.0, 0), (25000, 25_000_000_000), ("0.0001", 100)],
+)
+def test_a_between_whose_bounds_are_equal_reads_as_a_point_claim(
+    bound: Any, expected_micros: int
+) -> None:
+    strike = read_strike(
+        strike_payload(strike_type="between", floor_strike=bound, cap_strike=bound)
+    )
+
+    assert strike == (Comparator.EQ, expected_micros, None)
+
+
+@pytest.mark.parametrize(
+    ("payload", "field"),
+    [
+        pytest.param(
+            {"strike_type": "between", "cap_strike": 34999.99}, "floor_strike", id="no-floor"
+        ),
+        pytest.param({"strike_type": "between", "floor_strike": 30000}, "cap_strike", id="no-cap"),
+        pytest.param(
+            {"strike_type": "between", "floor_strike": None, "cap_strike": 1},
+            "floor_strike",
+            id="null-floor",
+        ),
+        pytest.param(
+            {"strike_type": "between", "floor_strike": 0, "cap_strike": None},
+            "cap_strike",
+            id="null-cap",
+        ),
+    ],
+)
+def test_between_refuses_and_names_the_bound_that_is_missing(
+    payload: dict[str, Any], field: str
+) -> None:
+    refused = read_strike(payload)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail == f"strike_type 'between' needs {field} and it is absent"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("floor_strike", True),
+        ("floor_strike", False),
+        ("floor_strike", [1]),
+        ("floor_strike", {"raw": 1}),
+        ("cap_strike", True),
+        ("cap_strike", [1]),
+    ],
+)
+def test_between_refuses_a_bound_that_is_not_a_venue_number(field: str, value: object) -> None:
+    payload = {"strike_type": "between", "floor_strike": 0, "cap_strike": 1, field: value}
+
+    refused = read_strike(payload)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert refused.detail.startswith(f"{field} "), refused.detail
+    assert "is not a venue number" in refused.detail
+    assert "\n" not in refused.detail
+
+
+@pytest.mark.parametrize("text", ["abc", "", "1,5", "0x10", "30000 dollars"])
+@pytest.mark.parametrize("strike_type", ["between", "greater"])
+def test_a_non_numeric_bound_string_is_refused_and_never_escapes_as_an_exception(
+    strike_type: str, text: str
+) -> None:
+    payload = {"strike_type": strike_type, "floor_strike": text, "cap_strike": 1}
+
+    refused = read_strike(payload)
+
+    assert isinstance(refused, Refusal), f"read_strike raised or returned {refused!r}"
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert "floor_strike" in refused.detail
+
+
+def test_between_refuses_a_non_finite_or_out_of_range_bound() -> None:
+    infinite = read_strike(
+        strike_payload(strike_type="between", floor_strike=float("inf"), cap_strike=1)
+    )
+    huge = read_strike(
+        strike_payload(strike_type="between", floor_strike=10**18, cap_strike=10**19)
+    )
+
+    for refused in (infinite, huge):
+        assert isinstance(refused, Refusal), refused
+        assert refused.reason is ReasonCode.TICK_OFF_GRID
+
+
+@pytest.mark.parametrize(
+    ("strike_type", "floor", "cap", "expected"),
+    [
+        ("greater", 4.5, None, (Comparator.GT, 4_500_000, None)),
+        ("greater_or_equal", 4.5, None, (Comparator.GE, 4_500_000, None)),
+        ("less", None, 4.5, (Comparator.LT, 4_500_000, None)),
+        ("less_or_equal", None, 4.5, (Comparator.LE, 4_500_000, None)),
+    ],
+)
+def test_one_sided_strike_types_keep_their_comparator_and_a_null_cap(
+    strike_type: str, floor: float | None, cap: float | None, expected: tuple[Any, ...]
+) -> None:
+    payload = strike_payload(strike_type=strike_type)
+    if floor is not None:
+        payload["floor_strike"] = floor
+    if cap is not None:
+        payload["cap_strike"] = cap
+
+    assert read_strike(payload) == expected
+
+
+@pytest.mark.parametrize("strike_type", ["scalar", "combo", "range", 5, {"kind": "x"}])
+def test_an_unknown_strike_type_keeps_the_scalar_or_combo_refusal(strike_type: object) -> None:
+    refused = read_strike(strike_payload(strike_type=strike_type))
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.SCALAR_OR_COMBO
+    assert "not a readable binary strike" in refused.detail
+
+
+def test_a_between_market_parses_to_a_version_carrying_both_bounds() -> None:
+    payload = market_dict(strike_type="between", floor_strike=30000, cap_strike=34999.99)
+
+    version = parse_market(payload, ts_recv_ms=1)
+
+    assert isinstance(version, MarketVersion)
+    assert version.comparator is Comparator.BETWEEN
+    assert version.threshold_micros == 30_000_000_000
+    assert version.cap_threshold_micros == 34_999_990_000
+
+
+def test_a_record_without_the_strike_type_key_parses_to_an_unbounded_point() -> None:
+    payload = market_dict()
+    del payload["strike_type"]
+
+    version = parse_market(payload, ts_recv_ms=1)
+
+    assert isinstance(version, MarketVersion)
+    assert version.comparator is Comparator.EQ
+    assert version.threshold_micros is None
+    assert version.cap_threshold_micros is None
+
+
+def test_a_degenerate_between_parses_to_a_point_claim_not_a_zero_width_band() -> None:
+    payload = market_dict(strike_type="between", floor_strike=0, cap_strike=0)
+
+    version = parse_market(payload, ts_recv_ms=1)
+
+    assert isinstance(version, MarketVersion)
+    assert version.comparator is Comparator.EQ
+    assert version.threshold_micros == 0
+    assert version.cap_threshold_micros is None
+
+
+def test_a_between_with_its_floor_above_its_cap_is_refused_not_normalized() -> None:
+    payload = market_dict(strike_type="between", floor_strike=34999.99, cap_strike=30000)
+
+    refused = parse_market(payload, ts_recv_ms=1)
+
+    assert isinstance(refused, Refusal)
+    assert refused.reason is ReasonCode.TICK_OFF_GRID
+    assert "did not form a valid MarketVersion" in refused.detail

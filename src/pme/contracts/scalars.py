@@ -81,7 +81,10 @@ def parse_venue_float(value: float | int | str | Decimal) -> int:
     if isinstance(value, Decimal):
         decimal = value
     else:
-        decimal = Decimal(value if isinstance(value, int) else str(value))
+        try:
+            decimal = Decimal(value if isinstance(value, int) else str(value))
+        except InvalidOperation as exc:
+            raise ValueError(f"venue number is not usable: {value!r}") from exc
     if not decimal.is_finite():
         raise ValueError(f"venue number is not finite: {value!r}")
     if decimal and decimal.adjusted() > MAX_ADJUSTED_EXPONENT:

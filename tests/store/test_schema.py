@@ -1,6 +1,8 @@
+import ast
 import re
 import typing
 from enum import StrEnum
+from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
@@ -22,11 +24,12 @@ from pme.contracts.enums import (
     ReasonCode,
 )
 from pme.contracts.market import TimeBasis
+from pme.contracts.normalize import DeadLetterReason
 from pme.contracts.records import TakerSide
 
 metadata = schema.metadata
 
-THIRTEEN_TABLES = {
+FOURTEEN_TABLES = {
     "venue_series",
     "venue_event",
     "market",
@@ -40,6 +43,7 @@ THIRTEEN_TABLES = {
     "idempotency_key",
     "pipeline_check",
     "ingest_checkpoint",
+    "dead_letter",
 }
 
 PARTITIONED_TABLES = ("raw_segment", "book_snapshot_index", "trade", "resolution")
@@ -57,6 +61,7 @@ ENUM_COLUMNS = (
     ("book_snapshot_index", "source", BookSource),
     ("trade", "qty_basis", QtyBasis),
     ("pipeline_check", "mode", PipelineMode),
+    ("dead_letter", "reason", DeadLetterReason),
 )
 
 LITERAL_COLUMNS = (
@@ -130,8 +135,8 @@ def test_metadata_declares_no_partition_child() -> None:
     assert [name for name in metadata.tables if schema.is_partition_child(name)] == []
 
 
-def test_metadata_declares_exactly_the_thirteen_tables() -> None:
-    assert set(metadata.tables) == THIRTEEN_TABLES
+def test_metadata_declares_exactly_the_fourteen_tables() -> None:
+    assert set(metadata.tables) == FOURTEEN_TABLES
 
 
 @pytest.mark.parametrize(("table_name", "column", "enum"), ENUM_COLUMNS)
@@ -401,3 +406,147 @@ def test_market_pins_group_role_to_its_cardinality() -> None:
         "(group_role = 'WHOLE' AND group_cardinality = 1) "
         "OR (group_role = 'MEMBER' AND group_cardinality >= 2)"
     )
+
+
+def test_market_version_clause_hash_is_not_null_and_pinned_to_the_versioned_shape() -> None:
+    column = metadata.tables["market_version"].c.clause_hash
+
+    assert isinstance(column.type, sa.Text)
+    assert column.nullable is False
+    assert column.server_default is None
+    assert str(check("market_version", "market_version_clause_hash_check").sqltext) == (
+        "clause_hash ~ '^v[0-9]+:[0-9a-f]{64}$'"
+    )
+
+
+CAP_THRESHOLD_CHECK = (
+    "(comparator = 'BETWEEN' AND threshold_micros IS NOT NULL "
+    "AND cap_threshold_micros IS NOT NULL AND threshold_micros < cap_threshold_micros) "
+    "OR (comparator <> 'BETWEEN' AND cap_threshold_micros IS NULL)"
+)
+
+
+def test_market_version_cap_threshold_column_is_a_nullable_big_integer() -> None:
+    column = metadata.tables["market_version"].c.cap_threshold_micros
+
+    assert isinstance(column.type, sa.BigInteger)
+    assert column.nullable is True
+    assert column.server_default is None
+    assert metadata.tables["market_version"].c.threshold_micros.nullable is True
+
+
+def test_market_version_cap_threshold_check_pins_the_bucket_shape() -> None:
+    constraint = check("market_version", "market_version_cap_threshold_micros_check")
+
+    assert str(constraint.sqltext) == CAP_THRESHOLD_CHECK
+    assert check_literals("market_version", "cap_threshold_micros") == {"BETWEEN"}
+
+
+def test_the_comparator_check_carries_every_comparator_including_between() -> None:
+    assert check_literals("market_version", "comparator") == enum_values(Comparator)
+    assert "BETWEEN" in check_text("market_version", "comparator")
+
+
+def add_constraint_checks(source: str) -> set[tuple[str, str]]:
+    """Every `ADD CONSTRAINT name CHECK (body)` in the module's string constants."""
+    found: set[tuple[str, str]] = set()
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            continue
+        pattern = r"ALTER TABLE market_version ADD CONSTRAINT (\S+) CHECK \((.*)\)"
+        match = re.fullmatch(pattern, node.value)
+        if match is not None:
+            found.add((match.group(1), match.group(2)))
+    return found
+
+
+def test_the_cap_check_the_metadata_declares_is_the_one_the_migration_adds() -> None:
+    migration = Path(__file__).resolve().parents[2] / "alembic" / "versions"
+    source = (migration / "0006_silver_normalization.py").read_text(encoding="utf-8")
+    declared = {
+        str(constraint.name): str(constraint.sqltext)
+        for constraint in metadata.tables["market_version"].constraints
+        if isinstance(constraint, sa.CheckConstraint)
+        and str(constraint.name)
+        in {"market_version_cap_threshold_micros_check", "market_version_comparator_check"}
+    }
+    assert declared == {
+        "market_version_cap_threshold_micros_check": CAP_THRESHOLD_CHECK,
+        "market_version_comparator_check": "comparator IN "
+        "('EQ', 'GE', 'GT', 'LE', 'LT', 'BETWEEN')",
+    }
+    every_added = add_constraint_checks(source)
+    added = {(name, body) for name, body in every_added if name in declared}
+    assert set(declared.items()) <= added
+    restored = ("market_version_comparator_check", "comparator IN ('EQ', 'GE', 'GT', 'LE', 'LT')")
+    assert restored in every_added, "the downgrade must restore the five-literal comparator check"
+
+
+def test_dead_letter_keys_on_venue_and_payload_sha256() -> None:
+    table = metadata.tables["dead_letter"]
+
+    primary_key = table.primary_key
+    assert str(primary_key.name) == "pk_dead_letter"
+    assert [column.name for column in primary_key.columns] == ["venue", "payload_sha256"]
+    assert primary_key.columns["venue"].nullable is False
+    assert primary_key.columns["payload_sha256"].nullable is False
+    assert table.dialect_options["postgresql"]["partition_by"] is None
+    assert table.indexes == set()
+
+
+def test_dead_letter_columns_have_the_declared_types_and_nullability() -> None:
+    table = metadata.tables["dead_letter"]
+
+    assert set(table.c.keys()) == {
+        "venue",
+        "payload_sha256",
+        "reason",
+        "detail",
+        "object_key",
+        "venue_market_id",
+        "bronze_object_key",
+        "ts_recv_ms",
+        "replayed_at",
+        "created_at",
+        "updated_at",
+    }
+    for name in ("venue", "payload_sha256", "reason", "detail", "object_key"):
+        assert isinstance(table.c[name].type, sa.Text), name
+        assert table.c[name].nullable is False, name
+        assert table.c[name].server_default is None, name
+    for name in ("venue_market_id", "bronze_object_key"):
+        assert isinstance(table.c[name].type, sa.Text), name
+        assert table.c[name].nullable is True, name
+        assert table.c[name].server_default is None, name
+
+    assert isinstance(table.c.ts_recv_ms.type, sa.BigInteger)
+    assert table.c.ts_recv_ms.nullable is False
+
+    replayed_at = table.c.replayed_at
+    assert isinstance(replayed_at.type, sa.DateTime)
+    assert replayed_at.type.timezone is True
+    assert replayed_at.nullable is True
+    assert replayed_at.server_default is None
+
+    for name in ("created_at", "updated_at"):
+        column = table.c[name]
+        assert isinstance(column.type, sa.DateTime), name
+        assert column.type.timezone is True, name
+        assert column.nullable is False, name
+        assert isinstance(column.server_default, sa.DefaultClause), name
+        assert str(column.server_default.arg) == "now()", name
+
+
+def test_dead_letter_checks_the_sha256_the_reason_and_the_receive_time() -> None:
+    assert str(check("dead_letter", "dead_letter_payload_sha256_check").sqltext) == (
+        "payload_sha256 ~ '^[0-9a-f]{64}$'"
+    )
+    assert check_literals("dead_letter", "reason") == enum_values(DeadLetterReason)
+    assert str(check("dead_letter", "dead_letter_ts_recv_ms_check").sqltext) == "ts_recv_ms >= 0"
+
+
+def test_the_dead_letter_sha_check_matches_the_raw_segment_one() -> None:
+    dead = check("dead_letter", "dead_letter_payload_sha256_check")
+    raw = check("raw_segment", "raw_segment_sha256_check")
+
+    assert str(dead.sqltext).split("~", 1)[1] == str(raw.sqltext).split("~", 1)[1]

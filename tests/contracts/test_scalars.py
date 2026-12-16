@@ -160,6 +160,14 @@ def test_parse_venue_float_raises_on_a_non_finite_number(value: float) -> None:
         parse_venue_float(value)
 
 
+@pytest.mark.parametrize("text", ["abc", "", "1,5", "0x10", "30000 dollars"])
+def test_parse_venue_float_raises_a_value_error_on_a_non_numeric_string(text: str) -> None:
+    with pytest.raises(ValueError, match="not usable") as raised:
+        parse_venue_float(text)
+
+    assert not isinstance(raised.value, ArithmeticError)
+
+
 def test_parse_venue_float_raises_on_a_boolean() -> None:
     boolean: Any = True
     with pytest.raises(TypeError):

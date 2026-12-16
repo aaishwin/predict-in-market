@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     s3_endpoint_url: str = "http://localhost:8333"
     s3_bucket: str = "pme-bronze"
     s3_prefix: str = "bronze"
+    dlq_prefix: str = "dlq"
     s3_access_key_id: str = ""
     s3_secret_access_key: SecretStr = SecretStr("")
     s3_region: str = "us-east-1"

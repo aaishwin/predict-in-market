@@ -9,6 +9,7 @@ from .book import (
     is_crossed,
     normalize_best_first,
 )
+from .clauses import CLAUSE_HASH_VERSION, clause_hash, clause_normalizer
 from .enums import (
     BookSource,
     BookStatus,
@@ -38,6 +39,7 @@ from .market import (
     parse_token_ids,
 )
 from .match import REQUIRED_GATES, GateId, GateOutcome, GateResult, MatchEvidence
+from .normalize import DeadLetterReason
 from .quantity import (
     BasketBasisMismatch,
     Micros,
@@ -58,16 +60,17 @@ from .scalars import (
 
 # fmt: off
 __all__ = [
-    "CLAIM_HASH_VERSION", "REQUIRED_GATES", "UNSET_PROPOSED_PRICE", "AgeBasis",
-    "BasketBasisMismatch", "BookDelta", "BookLevel", "BookSource", "BookStatus", "BookView",
-    "ClaimFields", "Clip", "Comparator", "Decision", "EdgeLadder", "FeeSpec", "GateId",
-    "GateOutcome", "GateResult", "GroupRole", "GroupSemantics", "MarketStatus", "MarketVersion",
-    "MatchEvidence", "Micros", "OpportunityState", "Outcome", "PaperFill", "PipelineMode",
-    "PriceMicros",
-    "QtyBasis", "Quantified", "Realization", "ReasonCode", "Refusal", "Resolution", "Rung",
-    "RungStatus", "Side", "StrictInt", "TakerSide", "TickRange", "Tier", "TimeBasis", "Trade",
-    "Unit", "assemble_view", "assert_same_basis", "best", "claim_hash", "is_crossed", "is_on_tick",
-    "ladder_refusal", "normalize_best_first", "parse_count_micros", "parse_fixed",
-    "parse_price_micros", "parse_token_ids", "parse_venue_float",
+    "CLAIM_HASH_VERSION", "CLAUSE_HASH_VERSION", "REQUIRED_GATES", "UNSET_PROPOSED_PRICE",
+    "AgeBasis", "BasketBasisMismatch", "BookDelta", "BookLevel", "BookSource", "BookStatus",
+    "BookView", "ClaimFields", "Clip", "Comparator", "DeadLetterReason", "Decision",
+    "EdgeLadder", "FeeSpec", "GateId", "GateOutcome", "GateResult", "GroupRole",
+    "GroupSemantics", "MarketStatus", "MarketVersion", "MatchEvidence", "Micros",
+    "OpportunityState", "Outcome", "PaperFill", "PipelineMode", "PriceMicros", "QtyBasis",
+    "Quantified", "Realization", "ReasonCode", "Refusal", "Resolution", "Rung", "RungStatus",
+    "Side", "StrictInt", "TakerSide", "TickRange", "Tier", "TimeBasis", "Trade", "Unit",
+    "assemble_view", "assert_same_basis", "best", "claim_hash", "clause_hash",
+    "clause_normalizer", "is_crossed", "is_on_tick", "ladder_refusal", "normalize_best_first",
+    "parse_count_micros", "parse_fixed", "parse_price_micros", "parse_token_ids",
+    "parse_venue_float",
 ]
 # fmt: on

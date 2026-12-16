@@ -47,6 +47,8 @@ class Comparator(StrEnum):
     GT = "GT"
     LE = "LE"
     LT = "LT"
+    # floor <= value < cap: threshold_micros is the floor, cap_threshold_micros the cap
+    BETWEEN = "BETWEEN"
 
 
 class GroupRole(StrEnum):

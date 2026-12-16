@@ -62,9 +62,10 @@ INSERT_MARKET = (
     "ON CONFLICT (market_id) DO NOTHING"
 )
 INSERT_VERSION = (
-    "INSERT INTO market_version (market_id, valid, claim_hash, market_type, group_role, "
-    "comparator, time_basis, tick_micros) "
-    "VALUES ('qa_market', %s::tstzrange, %s, 'binary', 'MEMBER', 'EQ', 'instant', 10000)"
+    "INSERT INTO market_version (market_id, valid, claim_hash, clause_hash, market_type, "
+    "group_role, comparator, time_basis, tick_micros) "
+    "VALUES ('qa_market', %s::tstzrange, %s, 'v1:" + "a" * 64 + "', 'binary', 'MEMBER', 'EQ', "
+    "'instant', 10000)"
 )
 
 

@@ -25,6 +25,7 @@ from pme.contracts.enums import (
     ReasonCode,
 )
 from pme.contracts.market import TimeBasis
+from pme.contracts.normalize import DeadLetterReason
 from pme.contracts.records import TakerSide
 from pme.store.partitions import (
     PARTITIONED,
@@ -42,10 +43,17 @@ VERSIONS = REPO_ROOT / "alembic" / "versions"
 
 NOW = date(2026, 3, 2)
 
+CLAUSE_HASH: Final[str] = "v1:" + "a" * 64
+
 INSERT_VERSION: Final[str] = (
-    "INSERT INTO market_version (market_id, valid, claim_hash, market_type, group_role, "
-    "comparator, time_basis, tick_micros) "
-    "VALUES (%s, %s::tstzrange, %s, 'binary', 'MEMBER', 'EQ', 'instant', 10000)"
+    "INSERT INTO market_version (market_id, valid, claim_hash, clause_hash, market_type, "
+    "group_role, comparator, time_basis, tick_micros) "
+    "VALUES (%s, %s::tstzrange, %s, %s, 'binary', 'MEMBER', 'EQ', 'instant', 10000)"
+)
+
+INSERT_DEAD_LETTER: Final[str] = (
+    "INSERT INTO dead_letter (venue, payload_sha256, reason, detail, object_key, ts_recv_ms) "
+    "VALUES (%s, %s, %s, 'detail', 'dlq/object.json', %s)"
 )
 
 ENUM_COLUMNS: tuple[tuple[str, str, Any], ...] = (
@@ -64,6 +72,7 @@ ENUM_COLUMNS: tuple[tuple[str, str, Any], ...] = (
     ("trade", "qty_basis", QtyBasis),
     ("trade", "taker_side", TakerSide),
     ("pipeline_check", "mode", PipelineMode),
+    ("dead_letter", "reason", DeadLetterReason),
 )
 
 IDENTITY_COLUMNS: Final[dict[str, dict[str, tuple[str, str, str | None]]]] = {
@@ -128,10 +137,21 @@ def run(conn: psycopg.Connection[Any], statement: str) -> None:
 
 
 def insert_version(
-    conn: psycopg.Connection[Any], market_id: str, valid: str, claim_hash: str
+    conn: psycopg.Connection[Any],
+    market_id: str,
+    valid: str,
+    claim_hash: str,
+    clause_hash: str = CLAUSE_HASH,
 ) -> None:
     # pi-lens-ignore: python-sql-injection
-    conn.execute(INSERT_VERSION, (market_id, valid, claim_hash))
+    conn.execute(INSERT_VERSION, (market_id, valid, claim_hash, clause_hash))
+
+
+def insert_dead_letter(
+    conn: psycopg.Connection[Any], venue: str, sha: str, reason: str, ts_recv_ms: int
+) -> None:
+    # pi-lens-ignore: python-sql-injection
+    conn.execute(INSERT_DEAD_LETTER, (venue, sha, reason, ts_recv_ms))
 
 
 def create_children(conn: psycopg.Connection[Any], table: str, starts: tuple[date, ...]) -> None:
@@ -190,15 +210,18 @@ def live_constraint_names(conn: psycopg.Connection[Any], table: str) -> set[str]
     return {str(row[0]) for row in rows}
 
 
-def live_check_literals(conn: psycopg.Connection[Any], table: str, column: str) -> set[str]:
-    name = f"{table}_{column}_check"
+def live_check_def(conn: psycopg.Connection[Any], table: str, name: str) -> str:
     row = conn.execute(
         "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
         "WHERE conname = %s AND conrelid = %s::regclass AND contype = 'c'",
         (name, table),
     ).fetchone()
     assert row is not None, f"{table} has no live CHECK named {name}"
-    return set(re.findall(r"'([^']*)'", str(row[0])))
+    return str(row[0])
+
+
+def live_check_literals(conn: psycopg.Connection[Any], table: str, column: str) -> set[str]:
+    return set(re.findall(r"'([^']*)'", live_check_def(conn, table, f"{table}_{column}_check")))
 
 
 def dotted(node: ast.expr) -> str:
@@ -529,7 +552,7 @@ def executed_constants(path: Path, function: str) -> tuple[str, ...]:
     raise AssertionError(f"{path.name} has no {function}()")
 
 
-def test_the_revision_chain_is_linear_and_ends_at_0005() -> None:
+def test_the_revision_chain_is_linear_and_ends_at_0006() -> None:
     headers: dict[str, dict[str, Any]] = {
         path.name: revision_header(path) for path in sorted(VERSIONS.glob("*.py"))
     }
@@ -537,16 +560,17 @@ def test_the_revision_chain_is_linear_and_ends_at_0005() -> None:
         str(header["revision"]): (name, header) for name, header in headers.items()
     }
 
-    assert set(by_revision) == {"0001", "0002", "0003", "0004", "0005"}
+    assert set(by_revision) == {"0001", "0002", "0003", "0004", "0005", "0006"}
     assert by_revision["0001"][1]["down_revision"] is None
     assert by_revision["0002"][1]["down_revision"] == "0001"
     assert by_revision["0003"][1]["down_revision"] == "0002"
     assert by_revision["0004"][1]["down_revision"] == "0003"
     assert by_revision["0005"][1]["down_revision"] == "0004"
+    assert by_revision["0006"][1]["down_revision"] == "0005"
 
     referenced = {header["down_revision"] for header in headers.values()}
     heads = set(by_revision) - referenced
-    assert heads == {"0005"}, f"expected exactly one head (0005), found {sorted(heads)}"
+    assert heads == {"0006"}, f"expected exactly one head (0006), found {sorted(heads)}"
 
 
 @pytest.mark.integration
@@ -560,8 +584,9 @@ def test_downgrade_to_0003_then_upgrade_head_succeeds(scratch_db: Any) -> None:
     up = scratch_db.alembic("upgrade", "head")
     assert up.returncode == 0, up.stdout + up.stderr
     with scratch_db.connection() as conn:
-        assert revisions(conn) == ("0005",)
+        assert revisions(conn) == ("0006",)
         assert "ingest_checkpoint" in tables(conn)
+        assert "dead_letter" in tables(conn)
 
 
 @pytest.mark.integration
@@ -578,7 +603,7 @@ def test_downgrade_to_0004_then_upgrade_head_succeeds(scratch_db: Any) -> None:
     up = scratch_db.alembic("upgrade", "head")
     assert up.returncode == 0, up.stdout + up.stderr
     with scratch_db.connection() as conn:
-        assert revisions(conn) == ("0005",)
+        assert revisions(conn) == ("0006",)
         for table, expected in IDENTITY_COLUMNS.items():
             assert live_identity_columns(conn, table) == expected, table
         for table, name in IDENTITY_CHECKS:
@@ -764,3 +789,332 @@ def test_0003_uses_only_statement_forms_postgresql_accepts() -> None:
         assert "CONCURRENTLY" not in statement, statement
         assert "NOT VALID" not in statement, statement
         assert statement.split()[0] in {"SET", "ALTER"}, statement
+
+
+def test_0006_adds_the_clause_hash_check_under_the_name_the_metadata_builds() -> None:
+    revision = VERSIONS / "0006_silver_normalization.py"
+    upgrade = executed_constants(revision, "upgrade")
+    added = [
+        statement
+        for statement in upgrade
+        if "ADD CONSTRAINT" in statement and " CHECK (" in statement
+    ]
+
+    declared = {
+        str(constraint.name): str(constraint.sqltext)
+        for constraint in metadata.tables["market_version"].constraints
+        if isinstance(constraint, sa.CheckConstraint)
+    }
+    checked: dict[str, str] = {}
+    for statement in added:
+        match = re.search(r"ADD CONSTRAINT (\S+) CHECK \((.*)\)$", statement)
+        assert match is not None, f"cannot read the ADD CONSTRAINT statement: {statement!r}"
+        checked[match.group(1)] = match.group(2)
+
+    names = {
+        "market_version_clause_hash_check",
+        "market_version_comparator_check",
+        "market_version_cap_threshold_micros_check",
+    }
+    assert checked == {name: declared[name] for name in names}
+    assert checked["market_version_comparator_check"] == (
+        "comparator IN ('EQ', 'GE', 'GT', 'LE', 'LT', 'BETWEEN')"
+    )
+    assert checked["market_version_cap_threshold_micros_check"] == (
+        "(comparator = 'BETWEEN' AND threshold_micros IS NOT NULL "
+        "AND cap_threshold_micros IS NOT NULL AND threshold_micros < cap_threshold_micros) "
+        "OR (comparator <> 'BETWEEN' AND cap_threshold_micros IS NULL)"
+    )
+
+
+def test_0006_creates_the_dead_letter_checks_the_metadata_declares() -> None:
+    revision = VERSIONS / "0006_silver_normalization.py"
+    tree = ast.parse(revision.read_text(encoding="utf-8"))
+    named = {
+        keyword.value.value
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        for keyword in call.keywords
+        if keyword.arg == "name"
+        and isinstance(keyword.value, ast.Constant)
+        and isinstance(keyword.value.value, str)
+        and keyword.value.value.startswith("dead_letter_")
+        and keyword.value.value.endswith("_check")
+    }
+    declared = {
+        str(constraint.name)
+        for constraint in metadata.tables["dead_letter"].constraints
+        if isinstance(constraint, sa.CheckConstraint)
+    }
+
+    assert named == declared
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_downgrade_to_0005_then_upgrade_head_succeeds(scratch_db: Any) -> None:
+    down = scratch_db.alembic("downgrade", "0005")
+    assert down.returncode == 0, down.stdout + down.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0005",)
+        assert "dead_letter" not in tables(conn)
+        clause_hash = conn.execute(
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_name = 'market_version' AND column_name = 'clause_hash'"
+        ).fetchone()
+        assert clause_hash == (0,)
+
+    up = scratch_db.alembic("upgrade", "head")
+    assert up.returncode == 0, up.stdout + up.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0006",)
+        assert "dead_letter" in tables(conn)
+        column = conn.execute(
+            "SELECT data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_name = 'market_version' AND column_name = 'clause_hash'"
+        ).fetchone()
+        assert column == ("text", "NO")
+        assert live_constraint_names(conn, "dead_letter") >= {
+            "dead_letter_payload_sha256_check",
+            "dead_letter_reason_check",
+            "dead_letter_ts_recv_ms_check",
+        }
+        assert live_constraint_names(conn, "market_version") >= {"market_version_clause_hash_check"}
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_0006_creates_the_checks_under_the_names_the_metadata_builds(scratch_db: Any) -> None:
+    expected = {
+        "market_version": ("market_version_clause_hash_check",),
+        "dead_letter": (
+            "dead_letter_payload_sha256_check",
+            "dead_letter_reason_check",
+            "dead_letter_ts_recv_ms_check",
+        ),
+    }
+    with scratch_db.connection() as conn:
+        for table, names in expected.items():
+            live = live_constraint_names(conn, table)
+            for name in names:
+                declared = {
+                    str(constraint.name)
+                    for constraint in metadata.tables[table].constraints
+                    if isinstance(constraint, sa.CheckConstraint)
+                }
+                assert name in declared, f"{name} is not declared on {table} in the metadata"
+                assert name in live, f"{table} is missing {name}; it has {sorted(live)}"
+
+        assert live_check_literals(conn, "dead_letter", "reason") == values(DeadLetterReason)
+        assert live_check_literals(conn, "dead_letter", "payload_sha256") == {"^[0-9a-f]{64}$"}
+        assert live_check_literals(conn, "market_version", "clause_hash") == {
+            "^v[0-9]+:[0-9a-f]{64}$"
+        }
+        ts_check = live_check_def(conn, "dead_letter", "dead_letter_ts_recv_ms_check")
+        assert "ts_recv_ms >= 0" in ts_check, ts_check
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_alembic_check_is_clean_at_head_with_dead_letter(scratch_db: Any) -> None:
+    head = scratch_db.alembic("upgrade", "head")
+    assert head.returncode == 0, head.stdout + head.stderr
+
+    check = scratch_db.alembic("check")
+    output = check.stdout + check.stderr
+    assert check.returncode == 0, output
+    assert "No new upgrade operations detected" in output, output
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_dead_letter_row_with_a_bad_reason_or_sha_is_rejected(scratch_db: Any) -> None:
+    venue = "kalshi"
+    sha = "c" * 64
+    with scratch_db.connection() as conn:
+        conn.execute("DELETE FROM dead_letter WHERE venue = %s", (venue,))
+        try:
+            with pytest.raises(psycopg.errors.CheckViolation) as bad_reason:
+                insert_dead_letter(conn, venue, sha, "BOGUS", 1_000)
+            assert bad_reason.value.sqlstate == "23514"
+
+            for bad_sha in ("NOT-A-SHA256", "C" * 64, "c" * 63, "c" * 65, "", "g" * 64):
+                with pytest.raises(psycopg.errors.CheckViolation) as bad:
+                    insert_dead_letter(conn, venue, bad_sha, "UNKNOWN_TICK", 1_000)
+                assert bad.value.sqlstate == "23514", bad_sha
+
+            with pytest.raises(psycopg.errors.CheckViolation) as bad_ts:
+                insert_dead_letter(conn, venue, sha, "UNKNOWN_TICK", -1)
+            assert bad_ts.value.sqlstate == "23514"
+
+            rejected = conn.execute(
+                "SELECT count(*) FROM dead_letter WHERE venue = %s", (venue,)
+            ).fetchone()
+            assert rejected == (0,)
+
+            insert_dead_letter(conn, venue, sha, "UNKNOWN_TICK", 1_000)
+            with pytest.raises(psycopg.errors.UniqueViolation) as duplicate:
+                insert_dead_letter(conn, venue, sha, "INVALID_CLAIM", 2_000)
+            assert duplicate.value.sqlstate == "23505"
+
+            rows = conn.execute(
+                "SELECT reason, ts_recv_ms FROM dead_letter WHERE venue = %s", (venue,)
+            ).fetchall()
+            assert rows == [("UNKNOWN_TICK", 1_000)]
+        finally:
+            conn.execute("DELETE FROM dead_letter WHERE venue = %s", (venue,))
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_market_version_row_with_a_malformed_clause_hash_is_rejected(scratch_db: Any) -> None:
+    market_id = "mkt_clause_hash_probe"
+    valid_sha = "a" * 64
+    with scratch_db.connection() as conn:
+        conn.execute(
+            "INSERT INTO market (market_id, venue, venue_market_id, market_type, group_role, "
+            "status, group_cardinality) "
+            "VALUES (%s, 'kalshi', 'KXCLAUSE', 'binary', 'MEMBER', 'ACTIVE', 2)",
+            (market_id,),
+        )
+        try:
+            malformed = (
+                "",
+                "not-a-hash",
+                "v1:",
+                f"v1:{'z' * 64}",
+                f"V1:{valid_sha}",
+                f"v1:{'A' * 64}",
+                f"v1:{'a' * 63}",
+                f"v1:{'a' * 65}",
+                f"1:{valid_sha}",
+                f"v1:{valid_sha} ",
+                f" {valid_sha}",
+            )
+            for bad in malformed:
+                with pytest.raises(psycopg.errors.CheckViolation) as rejected:
+                    insert_version(
+                        conn, market_id, "[2026-01-01,2026-02-01)", "hash_probe", clause_hash=bad
+                    )
+                assert rejected.value.sqlstate == "23514", bad
+
+            rejected_count = conn.execute(
+                "SELECT count(*) FROM market_version WHERE market_id = %s", (market_id,)
+            ).fetchone()
+            assert rejected_count == (0,)
+
+            insert_version(
+                conn,
+                market_id,
+                "[2026-01-01,2026-02-01)",
+                "hash_probe",
+                clause_hash=f"v1:{valid_sha}",
+            )
+            insert_version(
+                conn,
+                market_id,
+                "[2026-02-01,2026-03-01)",
+                "hash_probe_2",
+                clause_hash=f"v12:{'f' * 64}",
+            )
+            rows = conn.execute(
+                "SELECT clause_hash FROM market_version WHERE market_id = %s ORDER BY lower(valid)",
+                (market_id,),
+            ).fetchall()
+            assert [str(row[0]) for row in rows] == [f"v1:{valid_sha}", f"v12:{'f' * 64}"]
+        finally:
+            conn.execute("DELETE FROM market_version WHERE market_id = %s", (market_id,))
+            conn.execute("DELETE FROM market WHERE market_id = %s", (market_id,))
+
+
+INSERT_BETWEEN_VERSION: Final[str] = (
+    "INSERT INTO market_version (market_id, valid, claim_hash, clause_hash, market_type, "
+    "group_role, comparator, threshold_micros, cap_threshold_micros, time_basis, tick_micros) "
+    "VALUES (%s, %s::tstzrange, %s, %s, 'binary', 'MEMBER', 'BETWEEN', 30, 40, 'instant', 10000)"
+)
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_0006_downgrade_restores_the_five_literal_comparator_check(scratch_db: Any) -> None:
+    down = scratch_db.alembic("downgrade", "0005")
+    assert down.returncode == 0, down.stdout + down.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0005",)
+        assert live_check_literals(conn, "market_version", "comparator") == {
+            "EQ",
+            "GE",
+            "GT",
+            "LE",
+            "LT",
+        }
+        assert "market_version_cap_threshold_micros_check" not in live_constraint_names(
+            conn, "market_version"
+        )
+        cap = conn.execute(
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_name = 'market_version' AND column_name = 'cap_threshold_micros'"
+        ).fetchone()
+        assert cap == (0,)
+
+    up = scratch_db.alembic("upgrade", "head")
+    assert up.returncode == 0, up.stdout + up.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0006",)
+        assert live_check_literals(conn, "market_version", "comparator") == {
+            "EQ",
+            "GE",
+            "GT",
+            "LE",
+            "LT",
+            "BETWEEN",
+        }
+        assert "market_version_cap_threshold_micros_check" in live_constraint_names(
+            conn, "market_version"
+        )
+        cap = conn.execute(
+            "SELECT data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_name = 'market_version' AND column_name = 'cap_threshold_micros'"
+        ).fetchone()
+        assert cap == ("bigint", "YES")
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_between_row_stops_the_0006_downgrade_instead_of_losing_its_cap(
+    scratch_db: Any,
+) -> None:
+    market_id = "mkt_between_downgrade_probe"
+    with scratch_db.connection() as conn:
+        conn.execute(
+            "INSERT INTO market (market_id, venue, venue_market_id, market_type, group_role, "
+            "status, group_cardinality) "
+            "VALUES (%s, 'kalshi', 'KXBETWEEN', 'binary', 'MEMBER', 'ACTIVE', 2)",
+            (market_id,),
+        )
+        try:
+            # pi-lens-ignore: python-sql-injection
+            conn.execute(
+                INSERT_BETWEEN_VERSION,
+                (market_id, "[2026-01-01,2026-02-01)", "hash_probe", CLAUSE_HASH),
+            )
+            down = scratch_db.alembic("downgrade", "0005")
+            assert down.returncode != 0, (
+                "the downgrade passed while a BETWEEN row held a cap: " + down.stdout + down.stderr
+            )
+            with scratch_db.connection() as check:
+                assert revisions(check) == ("0006",)
+                cap = check.execute(
+                    "SELECT cap_threshold_micros FROM market_version WHERE market_id = %s",
+                    (market_id,),
+                ).fetchone()
+                assert cap == (40,), "a failed downgrade must roll back the dropped column"
+        finally:
+            with scratch_db.connection() as cleanup:
+                cleanup.execute("DELETE FROM market_version WHERE market_id = %s", (market_id,))
+                cleanup.execute("DELETE FROM market WHERE market_id = %s", (market_id,))
+
+    restored = scratch_db.alembic("upgrade", "head")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    with scratch_db.connection() as conn:
+        assert revisions(conn) == ("0006",)

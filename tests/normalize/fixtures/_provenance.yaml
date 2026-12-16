@@ -1,0 +1,125 @@
+---
+# Provenance for the Phase 10 normalization fixtures in this directory.
+#
+# Why this file exists: a fixture with no provenance is an assertion nobody can
+# re-derive. Every entry names where the bytes came from and the sha256 of the
+# file on disk. Fixtures here are `kind: doc-derived`: each one is built from a
+# recorded identity fixture under tests/identity/fixtures by copying one market
+# object verbatim and changing only the field named in `note`. A live capture
+# that disagrees with one wins.
+#
+# The next acceptance step adds the top-500 capture files and appends their
+# entries to this same `files` block; a recorded entry may also carry endpoint,
+# http_status or captured_at lines. Values stay on one line because the repo
+# parses provenance by line (no YAML library). `source` names the recorded file
+# and the element index it was derived from (`path#markets[N]`).
+
+schema_version: 1
+fixture_dir: tests/normalize/fixtures
+captured_by: tests/normalize/fixtures/_capture.py
+captured_at: "2026-12-16T01:49:29Z/2026-12-16T01:51:08Z"
+files:
+
+  - file: identity_unresolved.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED markets[0] copied verbatim into a one-record page
+    sha256: 12c4c337edc08c3527cd0389a7f44e25bcc51a54052f81a9cc65b38cf14e7230
+
+  - file: invalid_claim.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED close_time changed from ISO timestamp to not-a-timestamp
+    sha256: 241bb39e3cef5dcb30b214008fc856da98ea05c6811e914803b018bda567244c
+
+  - file: kalshi_poison.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED close_time changed from an ISO string to an object
+    sha256: 7b221e4efc654a880b9f5847dc298cdbd05747e5081e804e95ab71d8ae2d6194
+
+  - file: kalshi_rules_secondary_absent.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED rules_secondary key removed so absent stays absent
+    sha256: cf2832338ec7a4f2a01aa30ef116a7e71f20f8206cf725cfd93794a13022ecf6
+
+  - file: missing_required_field.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED close_time key removed
+    sha256: fdcbcc3c676322eea1312ef951590ddd0334e37197e0ccae9ab0d8df4e13a044
+
+  - file: page_not_decodable.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED markets changed from a list to the string not-a-list
+    sha256: e1bbb5bd076a2d7f6d4053a41c98149aa5da0b204436d7f5c1b84162953bcda8
+
+  - file: polymarket_poison.json
+    kind: doc-derived
+    source: tests/identity/fixtures/polymarket_v1_market.json#markets[0]
+    note: DOC-DERIVED closed changed from JSON false to the string false
+    sha256: b4d31df38d0e6b41722789d8363cdf53db28be73c4039a2537debf6d90006706
+
+  - file: unknown_status.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED status changed from active to frozen
+    sha256: 3b8f0443f77feb5ebcb62593ec3a61dac4c5e38977a88704f3f2c436df4a441e
+
+  - file: unknown_tick.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED price_ranges changed from one band to the empty list
+    sha256: 7d1f32af1a9b6fc7b875f57c788b8533f98a6e9fa1039ea474987cdeced4f35c
+
+  - file: unsupported_market_type.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED market_type changed from binary to scalar
+    sha256: 2a7e5d299e01d6c9ce155552eb4745eb849d17b4ed8291ed0f9a188984db83be
+
+  - file: wrong_field_type.json
+    kind: doc-derived
+    source: tests/identity/fixtures/kalshi_poll1_markets.json#markets[0]
+    note: DOC-DERIVED ticker changed from string to integer 123456
+    sha256: bd942bee221a86dd4ed59ec8e7085c92826191f4ee985172e6010006dc1824d6
+
+  - file: kalshi_markets_top500.json
+    kind: recorded
+    source: https://api.elections.kalshi.com/trade-api/v2/markets
+    query: status=open&limit=1000&mve_filter=exclude
+    http_status: 200
+    captured_at: "2026-12-16T01:49:29Z"
+    bytes: 1022004
+    sha256: e101acdb1bb708c20a812f5fd8b3559efd65cf33ea42342b80eddc9730404040
+    population_walked: 141295
+    pages_fetched: 142
+    records: 500
+    rank_key: volume_24h_fp desc ticker asc
+    note: RECORDED ASSEMBLED ENVELOPE from the 142 walked pages; rank
+      key volume_24h_fp descending then ticker ascending; population
+      walked 141295 open markets with 0 duplicate tickers; top-500 cut
+      at volume_24h_fp 30163.80; records verbatim in rank order. The
+      unfiltered status=open listing is dominated by zero-volume MVE
+      markets and exceeded 200000 records without exhausting.
+
+  - file: polymarket_markets_top500.json
+    kind: recorded
+    source: https://gamma-api.polymarket.com/markets/keyset
+    query: limit=100&closed=false&active=true&order=volume24hr&ascending=false
+    http_status: 200
+    captured_at: "2026-12-16T01:51:08Z"
+    bytes: 3739531
+    sha256: f81ff956e17fc60cfc6e5de78c2dd6b69e13dc8e6f9f1b12f6ec68acb9a4474a
+    population_walked: 1500
+    pages_fetched: 15
+    records: 500
+    rank_key: volume24hr desc id asc
+    note: RECORDED ASSEMBLED ENVELOPE from the 15 walked pages (gzip
+      decoded keyset walk, fetched volumes verified non-increasing);
+      rank key volume24hr descending then id ascending; population
+      walked 1500 records with 1 duplicate id dropped; top-500 cut at
+      volume24hr 9624.809443; records verbatim in rank order. The full
+      open population exceeds 80000 markets and was not walked.

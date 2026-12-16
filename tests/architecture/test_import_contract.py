@@ -1,3 +1,4 @@
+import configparser
 import os
 import pathlib
 import re
@@ -93,6 +94,82 @@ def test_planted_matcher_import_in_ingest_breaks_the_contract(
     assert result.returncode != 0, output
     assert "BROKEN" in output
     assert f"{LAYERS_CONTRACT} BROKEN" in output
+
+
+def test_planted_normalize_import_in_identity_breaks_the_contract(
+    shadow_project: pathlib.Path,
+) -> None:
+    identity_init = shadow_project / "pme" / "identity" / "__init__.py"
+    identity_init.write_text("from pme.normalize import *\n", encoding="utf-8")
+
+    result = run_lint_imports(shadow_project)
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0, output
+    assert "BROKEN" in output
+    assert f"{LAYERS_CONTRACT} BROKEN" in output
+
+
+def test_planted_ingest_import_in_normalize_breaks_the_contract(
+    shadow_project: pathlib.Path,
+) -> None:
+    normalize_init = shadow_project / "pme" / "normalize" / "__init__.py"
+    normalize_init.write_text("from pme.ingest import *\n", encoding="utf-8")
+
+    result = run_lint_imports(shadow_project)
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0, output
+    assert "BROKEN" in output
+    assert f"{LAYERS_CONTRACT} BROKEN" in output
+
+
+def test_downward_imports_in_normalize_keep_the_contract(shadow_project: pathlib.Path) -> None:
+    normalize_init = shadow_project / "pme" / "normalize" / "__init__.py"
+    normalize_init.write_text(
+        "from pme.contracts import *\n"
+        "from pme.platform import *\n"
+        "from pme.venues.kalshi import *\n"
+        "from pme.store import *\n"
+        "from pme.bronze import *\n"
+        "from pme.identity import *\n"
+        "from pme.book import *\n",
+        encoding="utf-8",
+    )
+
+    result = run_lint_imports(shadow_project)
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert f"{LAYERS_CONTRACT} KEPT" in output
+    assert "BROKEN" not in output
+
+
+def layers_contract() -> list[str]:
+    parser = configparser.ConfigParser()
+    parser.read(CONFIG, encoding="utf-8")
+    raw = parser["importlinter:contract:layers"]["layers"]
+    return [line.strip() for line in raw.splitlines() if line.strip()]
+
+
+def test_normalize_sits_between_ingest_and_the_layer_below_it() -> None:
+    layers = layers_contract()
+    position = {
+        name.strip(): index for index, layer in enumerate(layers) for name in layer.split("|")
+    }
+
+    assert "pme.normalize" in position, layers
+    assert position["pme.ingest"] < position["pme.normalize"]
+    for below in (
+        "pme.identity",
+        "pme.book",
+        "pme.bronze",
+        "pme.store",
+        "pme.venues.kalshi",
+        "pme.contracts",
+        "pme.platform",
+    ):
+        assert position["pme.normalize"] < position[below], below
 
 
 def test_every_source_module_appears_in_the_contract() -> None:

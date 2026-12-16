@@ -6,6 +6,7 @@ from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import TSTZRANGE
 
 from pme.contracts import enums
+from pme.contracts.normalize import DeadLetterReason
 from pme.store.partitions import is_partition_child
 
 __all__ = ["MARKET_VERSION_NO_OVERLAP", "is_partition_child", "metadata"]
@@ -26,6 +27,7 @@ _AGE_BASES: Final[tuple[str, ...]] = ("VENUE", "RECEIVE")
 _BINARY_PAYOUTS = 2
 _MICROS_PER_SHARE = 1_000_000
 _SHA256_HEX = "^[0-9a-f]{64}$"
+_CLAUSE_HASH = "^v[0-9]+:[0-9a-f]{64}$"
 
 
 def literal(value: str) -> str:
@@ -146,8 +148,10 @@ market_version = declare(
     sa.Column("version_id", sa.BigInteger, sa.Identity(always=True), primary_key=True),
     *columns(sa.Text, "market_id"),
     sa.Column("valid", TSTZRANGE, nullable=False),
-    *columns(sa.Text, "claim_hash", "market_type", "group_role", "comparator"),
-    *columns(sa.BigInteger, "threshold_micros", "deadline_ms", nullable=True),
+    *columns(sa.Text, "claim_hash", "clause_hash", "market_type", "group_role", "comparator"),
+    *columns(
+        sa.BigInteger, "threshold_micros", "cap_threshold_micros", "deadline_ms", nullable=True
+    ),
     *columns(sa.Text, "time_basis"),
     *columns(sa.BigInteger, "tick_micros"),
     *columns(sa.Text, "settlement_authority", nullable=True),
@@ -164,6 +168,14 @@ add_enum_check(market_version, "comparator", tuple(member.value for member in en
 add_enum_check(market_version, "time_basis", _TIME_BASES)
 add_check(market_version, "valid_half_open", "lower_inc(valid) AND NOT upper_inc(valid)")
 add_check(market_version, "tick_micros", "tick_micros > 0")
+add_check(market_version, "clause_hash", f"clause_hash ~ {literal(_CLAUSE_HASH)}")
+add_check(
+    market_version,
+    "cap_threshold_micros",
+    f"(comparator = {literal('BETWEEN')} AND threshold_micros IS NOT NULL "
+    "AND cap_threshold_micros IS NOT NULL AND threshold_micros < cap_threshold_micros) "
+    f"OR (comparator <> {literal('BETWEEN')} AND cap_threshold_micros IS NULL)",
+)
 MARKET_VERSION_NO_OVERLAP: Final[sa.DDL] = sa.DDL(  # type: ignore[no-untyped-call]
     "ALTER TABLE market_version ADD CONSTRAINT market_version_no_overlap "
     "EXCLUDE USING gist (market_id WITH =, valid WITH &&)"
@@ -332,3 +344,15 @@ ingest_checkpoint = declare(
     sa.PrimaryKeyConstraint("venue", "endpoint", "canonical_query", name="pk_ingest_checkpoint"),
 )
 add_non_negative_check(ingest_checkpoint, "pages", "updated_at_ms", "completed_at_ms")
+dead_letter = declare(
+    "dead_letter",
+    *columns(sa.Text, "venue", "payload_sha256", "reason", "detail", "object_key"),
+    *columns(sa.Text, "venue_market_id", "bronze_object_key", nullable=True),
+    *columns(sa.BigInteger, "ts_recv_ms"),
+    sa.Column("replayed_at", sa.DateTime(timezone=True), nullable=True),
+    *columns(sa.DateTime(timezone=True), "created_at", "updated_at", default="now()"),
+    sa.PrimaryKeyConstraint("venue", "payload_sha256", name="pk_dead_letter"),
+)
+add_check(dead_letter, "payload_sha256", f"payload_sha256 ~ {literal(_SHA256_HEX)}")
+add_enum_check(dead_letter, "reason", tuple(member.value for member in DeadLetterReason))
+add_non_negative_check(dead_letter, "ts_recv_ms")

@@ -5,12 +5,14 @@ market data, matches equivalent markets across the two venues, and reports an ed
 ladder from theoretical probability deviation down to executable edge after fees,
 depth and settlement risk. Read-only: it never places an order.
 
-**State: Phases 1-9 are implemented.** The scaffold, module boundaries, typed settings,
+**State: Phases 1-10 are implemented.** The scaffold, module boundaries, typed settings,
 JSON logs, metrics, probes, the local stack, alerts and the restore drill exist and run in
 CI. So do contracts, schema, migrations, the bronze writer with spill, both venue adapters,
 the REST pollers with cursor checkpoints, and identity resolution, which fills
-`venue_series`, `venue_event`, `market` and `outcome` on a complete cycle. `market_version`
-stays empty until Phase 10; matching, pricing, backtest and read routes are not built yet.
+`venue_series`, `venue_event`, `market` and `outcome` on a complete cycle.
+
+Silver normalization populates `market_version` from bronze and quarantines a refused
+record in `dead_letter`. Matching, pricing, backtest and read routes are not built yet.
 
 ## Development
 
@@ -56,7 +58,8 @@ and the retention; `docs/runbooks/restore.md` is the operator runbook and the dr
 | Path | What it is |
 |---|---|
 | `plans/task-architect-prediction-market-mispricing-engi-plan.md` | The full design and the 30-phase implementation plan. Decisions D-01…D-10, the data model, the pricing ladder, the risk register, and every phase's acceptance check. |
-| `tests/venues/polymarket/fixtures/` | Two captured Polymarket Gamma payloads with their provenance. No Kalshi payload exists yet. |
+| `tests/venues/kalshi/fixtures/` and `tests/venues/polymarket/fixtures/` | Captured venue payloads with their provenance. |
+| `tests/normalize/fixtures/` | The recorded top-500 market captures, poison and per-reason dead-letter fixtures, and the pinned OpenAPI manifests for the contract probe. |
 | `docker-compose.yml` and `deploy/` | The local stack: Postgres 17 with pgBackRest, Redis 8, SeaweedFS, Prometheus, and the backup and restore scripts. |
 
 ## Where to begin
@@ -66,9 +69,11 @@ does any matched pair hold a positive edge for more than ten minutes?" with a
 pre-registered rule. Build it first; the streaming pipeline is only worth building if
 it says PROCEED.
 
-Phases 1 through 9 are done: contracts, migrations, the bronze writer, both venue
-adapters, the REST pollers and identity resolution exist. Phase 10 (silver
-normalization, validation and dead-letter) is next.
+Phases 1 through 10 are done: contracts, migrations, the bronze writer, both venue
+adapters, the REST pollers, identity resolution and silver normalization exist.
+`uv run python -m pme.normalize.runner run` fills `market_version` from the bronze
+discovery frames and quarantines refused records in `dead_letter`;
+`docs/runbooks/ingest.md` covers the pollers and the runner. Phase 11 is next.
 
 ## Open decisions before execution
 
@@ -183,3 +188,9 @@ before Phase 29 freezes the API.
   `more-itertools`, `toolz`, `sortedcontainers`, `boltons` and `rapidfuzz`.
 - `rapidfuzz` only suggests the nearest known status or version in refusal details;
   market matching stays exact-fingerprint and does not use fuzzy matching.
+
+- Phase 10 emits `contract_validation_failures_total` and `dlq_depth` from the
+  normalization runner process, which exits after each command. `deploy/prometheus.yml`
+  scrapes only the API process, so neither series reaches Prometheus and the
+  `DlqNotDraining` rule has no series to fire on yet. Read pending dead letters from the
+  `dead_letter` table until the runner metrics are exported.
